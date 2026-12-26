@@ -1,4 +1,8 @@
----
+namespace jig
+
+/// The complete agent skill (markdown), printed by `jig skill`.
+pub fn skill_text() -> str {
+    r#"---
 name: jig
 description: Guide a human through building something by hand, one spec step at a time, using the jig CLI and jig YAML specs. Use when the human wants to write the code themselves with an agent beside them giving hints and solutions on request, or asks you to write or review a jig spec.
 ---
@@ -52,6 +56,7 @@ jig <spec.yaml> list --json
 jig <spec.yaml> check                    # validate only
 jig <spec.yaml> check --json             # {ok, ...} or {ok:false, errors:[{line, message}]}
 jig --help
+jig skill                                # print this guide to stdout (no spec path)
 ```
 
 - **Selectors:** a step is named by its 1-based number (`3`) or its `id`
@@ -64,6 +69,10 @@ jig --help
 - **Exit codes:** `0` ok, `1` spec or I/O error, `2` usage error. Errors go to
   stderr as `jig: <path>:<line>: <message>`. Invalid specs fail every command;
   fix the spec before continuing.
+- **Getting this guide:** `jig skill` prints it to stdout and takes no spec
+  path. To install it where an agent looks for skills, write it to that
+  agent's skills directory, for example:
+  `mkdir -p ~/.config/opencode/skills/jig && jig skill > ~/.config/opencode/skills/jig/SKILL.md`.
 - `done` rewrites only the step's `done` bool in the YAML. If the step has no
   `done:` key, `done: true` is inserted under the step's `- ` line.
 
@@ -167,3 +176,5 @@ step order and ids read the way you intended.
   says and point at the relevant hint/why instead.
 - Writing flow-style YAML (`hints: [a, b]`) or tabs; both fail `check`.
 - Putting the full answer in `task` and leaving `hints` empty.
+"#
+}

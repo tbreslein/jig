@@ -1,0 +1,18 @@
+namespace jig
+
+test "skill text has frontmatter and the key sections" {
+    let s = skill_text()
+    assert s.starts_with("---\nname: jig\ndescription: ")
+    assert s.contains("## Using the CLI")
+    assert s.contains("## Writing specs")
+    assert s.contains("jig skill")
+    assert s.contains("jig <spec.yaml> next --json")
+    assert s.contains("jig <spec.yaml> done")
+    assert s.ends_with("\n")
+    assert s.len() > 5000
+}
+
+test "parse_args accepts skill with no arguments only" {
+    assert parse_args(["skill"]) is .Skill
+    assert parse_args(["skill", "--json"]) is .Bad { .. }
+}

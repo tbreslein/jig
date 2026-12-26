@@ -12,11 +12,13 @@ pub fn help_text() -> str {
 Usage:
   jig <spec.yaml> <command> [selector] [flags]
   jig <spec.yaml> tui
+  jig skill
   jig --help
   jig --version
 
 Commands:
   tui               Open the step-by-step terminal UI (watches the spec file)
+  skill             Print the agent skill (markdown) to stdout, no spec path
   next              Show the current step: title, why, task
   hint [sel] [-n N] Show hints for a step (all, or only hint N)
   solve [sel]       Show the solution for a step

@@ -23,6 +23,7 @@ pub struct Invocation {
 pub enum Parsed {
     Help,
     Version,
+    Skill,
     Tui { path: str },
     Run { inv: Invocation },
     Bad { msg: str },
@@ -44,6 +45,10 @@ pub fn parse_args(args: Vec<str>) -> Parsed {
     let a0 = args[0]
     if a0 == "-h" || a0 == "--help" || a0 == "help" { return .Help }
     if a0 == "--version" || a0 == "-V" { return .Version }
+    if a0 == "skill" {
+        if n > 1 { return .Bad { msg: "`skill` takes no extra arguments" } }
+        return .Skill
+    }
     if a0.starts_with("-") {
         return .Bad { msg: "expected a spec file path, found flag `$a0`" }
     }

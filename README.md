@@ -30,6 +30,7 @@ jig examples/todo.yaml done [sel] --undo  # or: undo [sel]
 jig examples/todo.yaml list             # every step with [x] / [>] / [ ]
 jig examples/todo.yaml check            # validate the spec
 jig --help
+jig skill                               # print the agent skill (markdown) to stdout
 jig examples/todo.yaml                  # prints help
 ```
 
@@ -98,13 +99,15 @@ error on the bottom line until it parses again.
 
 ## Agent skill
 
-`skills/jig/SKILL.md` is the agent-facing guide: how to run the CLI, how to
-tutor (never edit the human's code, one hint at a time, solution only on
-request, mark done only on confirmation), and how to write good specs. Point
-your agent's skills directory at it, for example:
+`jig skill` prints the agent-facing guide (markdown with `name`/`description`
+frontmatter) to stdout; it needs no spec path. The guide covers running the
+CLI, tutoring rules (never edit the human's code, one hint at a time, solution
+only on request, mark done only on confirmation), and writing specs. Install it
+where your agent looks for skills, for example:
 
 ```sh
-ln -s "$PWD/skills/jig" ~/.config/opencode/skills/jig
+mkdir -p ~/.config/opencode/skills/jig
+./jig skill > ~/.config/opencode/skills/jig/SKILL.md
 ```
 
 ## Development
@@ -118,8 +121,9 @@ blood build -o jig
 
 Layout: `yaml.blood` (line/scalar reader), `spec.blood` (model, parser,
 validation, selectors), `edit.blood` (in-place `done` rewrite), `render.blood`
-(text + JSON output, help), `cli.blood` (argv parsing and commands),
-`tui.blood` (pure layout/keys/reducer + raw-mode poll loop), `main.blood`.
+(text + JSON output, help), `skill.blood` (the embedded agent skill),
+`cli.blood` (argv parsing and commands), `tui.blood` (pure layout/keys/reducer
++ raw-mode poll loop), `main.blood`.
 
 Known limits: wrapping counts Unicode scalar values, so wide (CJK) and emoji
 cells can misalign; spec files are expected to use LF line endings; the TUI
