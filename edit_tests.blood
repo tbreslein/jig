@@ -1,0 +1,91 @@
+namespace jig
+
+priv const EDIT_SRC: str = r#"# my spec
+title: Edit me
+
+steps:
+  - id: one
+    title: First
+    done: false   # explicit comment
+    task: |
+      done: false
+      keep me
+    solution: |
+      done: true
+
+  - id: two
+    title: Second
+    task: second task
+    hints:
+      - a hint with done: false in it
+
+  - title: Third
+    task: third task
+"#
+
+priv fn changed(r: EditResult) -> str {
+    match r {
+        .Changed { text } => text.clone(),
+        _ => "",
+    }
+}
+
+test "toggles explicit done and preserves everything else" {
+    let s = parse_spec(EDIT_SRC)?
+    let a = changed(set_done(EDIT_SRC, s.steps[0], true))
+    let s2 = parse_spec(a)?
+    assert s2.steps[0].done
+    assert s2.steps[0].solution == "done: true\n"
+    assert s2.steps[0].task == "done: false\nkeep me\n"
+    assert a.contains("done: true   # explicit comment")
+    let b = changed(set_done(a, s2.steps[0], false))
+    assert b == EDIT_SRC
+}
+
+test "no-op when already in requested state" {
+    let s = parse_spec(EDIT_SRC)?
+    assert set_done(EDIT_SRC, s.steps[0], false) is .Unchanged
+    assert set_done(EDIT_SRC, s.steps[1], false) is .Unchanged
+}
+
+test "inserts done under the dash line when missing" {
+    let s = parse_spec(EDIT_SRC)?
+    let a = changed(set_done(EDIT_SRC, s.steps[1], true))
+    assert a.contains("  - id: two\n    done: true\n    title: Second\n")
+    let s2 = parse_spec(a)?
+    assert s2.steps[1].done
+    assert s2.steps[1].done_line == 15
+    assert s2.current() == .Some(0)
+    let b = changed(set_done(a, s2.steps[1], false))
+    assert b.contains("  - id: two\n    done: false\n    title: Second\n")
+    assert !(parse_spec(b)?.steps[1].done)
+}
+
+test "inserts done for a dash-only step" {
+    let src = "steps:\n  -\n    title: T\n    task: t\n"
+    let s = parse_spec(src)?
+    let a = changed(set_done(src, s.steps[0], true))
+    assert a == "steps:\n  -\n    done: true\n    title: T\n    task: t\n"
+    let s2 = parse_spec(a)?
+    assert s2.steps[0].done
+    let b = changed(set_done(a, s2.steps[0], false))
+    assert b == "steps:\n  -\n    done: false\n    title: T\n    task: t\n"
+}
+
+test "toggle with no trailing newline keeps shape" {
+    let src = "steps:\n  - title: T\n    task: t"
+    let s = parse_spec(src)?
+    let a = changed(set_done(src, s.steps[0], true))
+    assert a == "steps:\n  - title: T\n    done: true\n    task: t"
+}
+
+test "multiple steps advance current" {
+    let s = parse_spec(EDIT_SRC)?
+    let a = changed(set_done(EDIT_SRC, s.steps[0], true))
+    let sa = parse_spec(a)?
+    let b = changed(set_done(a, sa.steps[1], true))
+    let sb = parse_spec(b)?
+    assert sb.current() == .Some(2)
+    assert sb.done_count() == 2
+    assert sb.last_done() == .Some(1)
+}

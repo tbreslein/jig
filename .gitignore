@@ -8,3 +8,4 @@ spikes/tyxt-lua/luajit/vendor/
 spikes/tyxt-lua/luajit/build/
 spikes/lisp-gates/build/
 /.opencode
+/jig

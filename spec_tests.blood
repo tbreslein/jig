@@ -1,0 +1,273 @@
+namespace jig
+
+test "minimal spec" {
+    let src = "title: Demo\nsteps:\n  - title: First step\n    task: Do the first thing.\n"
+    let s = parse_spec(src)?
+    assert s.title == "Demo"
+    assert s.steps.len() == 1
+    assert s.steps[0].title == "First step"
+    assert s.steps[0].task == "Do the first thing."
+    assert s.steps[0].done == false
+    assert s.steps[0].hints.len() == 0
+    assert s.current() == .Some(0)
+}
+
+test "all fields and block scalars" {
+    let src = """
+# header comment
+title: Full spec
+steps:
+  - id: parse
+    title: Parse things
+    done: true
+    why: |
+      Because parsing comes first.
+      Second line.
+    task: >-
+      Fold this
+      into one line.
+    hints:
+      - First hint
+      - "Second: quoted # not a comment"
+    solution: |
+      fn parse() {}
+
+  - id: next
+    title: 'Next it''s quoted'
+    task: Do it # trailing comment
+"""
+    let s = parse_spec(src)?
+    assert s.title == "Full spec"
+    assert s.steps.len() == 2
+    assert s.steps[0].id == "parse"
+    assert s.steps[0].title == "Parse things"
+    assert s.steps[0].done
+    assert s.steps[0].why == "Because parsing comes first.\nSecond line.\n"
+    assert s.steps[0].task == "Fold this into one line."
+    assert s.steps[0].hints.len() == 2
+    assert s.steps[0].hints[0] == "First hint"
+    assert s.steps[0].hints[1] == "Second: quoted # not a comment"
+    assert s.steps[0].solution == "fn parse() {}\n"
+    assert s.steps[0].done_line == 6
+    assert s.steps[1].id == "next"
+    assert s.steps[1].title == "Next it's quoted"
+    assert s.steps[1].task == "Do it"
+    assert !s.steps[1].done
+    assert s.steps[1].done_line == 0
+}
+
+test "current skips done steps and counts" {
+    let src = """
+steps:
+  - title: A
+    task: a
+    done: true
+  - title: B
+    task: b
+    done: true
+  - title: C
+    task: c
+  - title: D
+    task: d
+"""
+    let s = parse_spec(src)?
+    assert s.current() == .Some(2)
+    assert s.done_count() == 2
+    assert s.last_done() == .Some(1)
+    assert s.find("1") == .Some(0)
+    assert s.find("3") == .Some(2)
+    assert s.find("0") == .None
+    assert s.find("9") == .None
+    assert s.find("nope") == .None
+}
+
+test "finds steps by id and all done" {
+    let src = """
+steps:
+  - id: a
+    title: A
+    task: a
+    done: true
+  - id: b-2
+    title: B
+    task: b
+"""
+    let s = parse_spec(src)?
+    assert s.find("b-2") == .Some(1)
+    assert s.find("a") == .Some(0)
+    assert s.current() == .Some(1)
+    s.steps[1].done = true
+    assert s.current() == .None
+    assert s.last_done() == .Some(1)
+}
+
+test "parses block scalar indentation and blank lines" {
+    let src = """
+steps:
+  - title: T
+    task: |
+        indented six
+          more indented
+
+        after blank
+    solution: >
+      para one
+      continued
+
+      para two
+"""
+    let s = parse_spec(src)?
+    assert s.steps[0].task == "indented six\n  more indented\n\nafter blank\n"
+    assert s.steps[0].solution == "para one continued\npara two\n"
+}
+
+test "done false and comments" {
+    let src = """
+steps:
+  - title: T
+    task: t
+    done: false # not yet
+"""
+    let s = parse_spec(src)?
+    assert !s.steps[0].done
+    assert s.steps[0].done_line == 4
+}
+
+test "block scalar keeps done-like text and comment text" {
+    let src = """
+steps:
+  - title: T
+    task: |
+      done: true
+      # not a comment
+"""
+    let s = parse_spec(src)?
+    assert s.steps[0].task == "done: true\n# not a comment\n"
+    assert s.steps[0].done_line == 0
+}
+
+priv fn expect_err(src: str) -> YamlError {
+    let got: Option<YamlError> = try {
+        let _ = parse_spec(src)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    match got {
+        .Some(e) => e,
+        .None => YamlError.Bad { line: 0, msg: "no error" },
+    }
+}
+
+priv fn line_of(e: YamlError) -> u64 {
+    match e {
+        .Bad { line, .. } => line,
+    }
+}
+
+priv fn msg_of(e: YamlError) -> str {
+    match e {
+        .Bad { msg, .. } => msg.clone(),
+    }
+}
+
+test "error: missing steps" {
+    let e = expect_err("title: x\n")
+    assert line_of(e) == 1
+    assert msg_of(e).contains("missing `steps`")
+}
+
+test "error: empty steps" {
+    let e = expect_err("steps:\n  # nothing\n")
+    assert line_of(e) == 1
+    assert msg_of(e).contains("non-empty")
+}
+
+test "error: bad indent" {
+    let e = expect_err("steps:\n  - title: A\n     task: a\n")
+    assert line_of(e) == 3
+    assert msg_of(e).contains("indent")
+}
+
+test "error: tab indent" {
+    let e = expect_err("steps:\n\t- title: A\n")
+    assert line_of(e) == 2
+    assert msg_of(e).contains("tab")
+}
+
+test "error: missing title shows step line" {
+    let e = expect_err("steps:\n  - task: a\n")
+    assert line_of(e) == 2
+    assert msg_of(e).contains("title")
+}
+
+test "error: missing task" {
+    let e = expect_err("steps:\n  - id: x\n    title: A\n")
+    assert msg_of(e).contains("task")
+}
+
+test "error: unknown key suggests" {
+    let e = expect_err("steps:\n  - title: A\n    task: a\n    hint:\n      - x\n")
+    assert line_of(e) == 4
+    assert msg_of(e).contains("unknown step key `hint`")
+    assert msg_of(e).contains("hints")
+}
+
+test "error: duplicate id" {
+    let e = expect_err("steps:\n  - id: x\n    title: A\n    task: a\n  - id: x\n    title: B\n    task: b\n")
+    assert line_of(e) == 5
+    assert msg_of(e).contains("duplicate step id")
+}
+
+test "error: bad id" {
+    let e = expect_err("steps:\n  - id: 1x\n    title: A\n    task: a\n")
+    assert msg_of(e).contains("invalid step id")
+}
+
+test "error: done not bool" {
+    let e = expect_err("steps:\n  - title: A\n    task: a\n    done: yes\n")
+    assert line_of(e) == 4
+    assert msg_of(e).contains("true or false")
+}
+
+test "error: flow collection" {
+    let e = expect_err("steps:\n  - title: A\n    task: a\n    hints: [one, two]\n")
+    assert line_of(e) == 4
+    assert msg_of(e).contains("block list")
+}
+
+test "error: quoted unterminated" {
+    let e = expect_err("steps:\n  - title: \"oops\n    task: a\n")
+    assert line_of(e) == 2
+    assert msg_of(e).contains("unterminated")
+}
+
+test "error: duplicate key in step" {
+    let e = expect_err("steps:\n  - title: A\n    title: B\n    task: a\n")
+    assert line_of(e) == 3
+    assert msg_of(e).contains("duplicate key `title`")
+}
+
+test "error: duplicate top-level key" {
+    let e = expect_err("title: a\ntitle: b\nsteps:\n  - title: C\n    task: c\n")
+    assert line_of(e) == 2
+    assert msg_of(e).contains("duplicate key `title`")
+}
+
+test "quoted scalars" {
+    let a = parse_scalar("\"a\\nb\\\"c\"", 1)?
+    assert a == "a\nb\"c"
+    let b = parse_scalar("'it''s'", 1)?
+    assert b == "it's"
+    let c = parse_scalar("plain text # comment", 1)?
+    assert c == "plain text"
+    let d = parse_scalar("C# rocks", 1)?
+    assert d == "C# rocks"
+}
+
+test "file stems and headings" {
+    assert file_stem("examples/todo.yaml") == "todo"
+    assert file_stem("todo.yaml") == "todo"
+    assert file_stem("/a/b/c") == "c"
+    assert file_stem("x") == "x"
+}

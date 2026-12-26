@@ -1,0 +1,60 @@
+namespace jig
+
+/// What `set_done` did to the source text.
+pub enum EditResult {
+    Changed { text: str }
+    Unchanged
+    Broken { line: u64, msg: str }
+}
+
+/// Rewrites `done` for `step` in `src`.
+///
+/// Only the boolean token on the step's `done:` line changes; when the step
+/// has no `done:` key and `value` is true, `done: true` is inserted directly
+/// under the step's `- ` line. Every other byte is preserved.
+pub fn set_done(src: str, step: Step, value: bool) -> EditResult {
+    if step.done == value { return .Unchanged }
+    let parts = src.split("\n")
+    if step.done_line > 0 {
+        let pos = step.done_line - 1
+        if pos >= parts.len() {
+            return .Broken { line: step.done_line, msg: "`done` line is out of range" }
+        }
+        let raw = parts[pos].clone()
+        let colon = raw.find(":") ?? raw.len()
+        let old = if step.done { "true" } else { "false" }
+        let k = colon + 1
+        while k < raw.len() && (raw.byte(k) == ' ' || raw.byte(k) == '\t') { k += 1 }
+        if colon >= raw.len() || k + old.len() > raw.len() || raw[k..k + old.len()] != old {
+            return .Broken { line: step.done_line, msg: "could not find `done: $old` to update" }
+        }
+        let out = ""
+        for n in 0..parts.len() {
+            if n > 0 { out.push("\n") }
+            if n == pos {
+                out.push(raw[..k])
+                out.push(if value { "true" } else { "false" })
+                out.push(raw[k + old.len()..])
+            } else {
+                out.push(parts[n])
+            }
+        }
+        return .Changed { text: out }
+    }
+    if !value { return .Unchanged }
+    let pos = step.item_line - 1
+    if pos >= parts.len() {
+        return .Broken { line: step.item_line, msg: "step line is out of range" }
+    }
+    let out = ""
+    for n in 0..parts.len() {
+        if n > 0 { out.push("\n") }
+        out.push(parts[n])
+        if n == pos {
+            out.push("\n")
+            out.push(std.text.repeat(" ", step.key_indent))
+            out.push("done: true")
+        }
+    }
+    .Changed { text: out }
+}

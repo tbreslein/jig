@@ -1,0 +1,606 @@
+namespace jig
+
+// ---- Pure helpers: text measurement, wrapping, key decoding ----
+
+@derive(Copy, Eq)
+pub enum Key {
+    Char(u8),
+    Up,
+    Down,
+}
+
+/// Decodes raw terminal bytes into keys we handle; unknown bytes are dropped.
+pub fn decode_keys(bytes: [u8]) -> Vec<Key> {
+    let keys: Vec<Key> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 27 && i + 2 < bytes.len() && (bytes[i + 1] == '[' || bytes[i + 1] == 'O') {
+            let c = bytes[i + 2]
+            if c == 'A' { keys.push(.Up) }
+            else if c == 'B' { keys.push(.Down) }
+            i += 3
+        } else if b == 27 {
+            i += 1
+        } else {
+            keys.push(.Char(b))
+            i += 1
+        }
+    }
+    keys
+}
+
+/// Number of Unicode scalar values (wide CJK/emoji cells are not counted double).
+pub fn width(s: str) -> u64 {
+    let w: u64 = 0
+    for _c in s.chars() { w += 1 }
+    w
+}
+
+pub fn chars_prefix_len(s: str, n: u64) -> u64 {
+    if n == 0 { return 0 }
+    let count: u64 = 0
+    for i in 0..s.len() {
+        if s.is_char_boundary(i) {
+            if count == n { return i }
+            count += 1
+        }
+    }
+    s.len()
+}
+
+pub fn take_chars(s: str, n: u64) -> str {
+    let cut = chars_prefix_len(s, n)
+    s[..cut].clone()
+}
+
+pub fn drop_chars(s: str, n: u64) -> str {
+    let cut = chars_prefix_len(s, n)
+    s[cut..].clone()
+}
+
+pub fn clip(s: str, n: u64) -> str {
+    if width(s) <= n { s.clone() } else { take_chars(s, n) }
+}
+
+pub fn spaces(n: u64) -> str {
+    std.text.repeat(" ", n)
+}
+
+/// Word-wraps each source line to `w` cells; long words are hard-broken, blank lines kept.
+pub fn wrap(text: str, w: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if w == 0 { return out }
+    let t = text.trim_end()
+    for raw in t.split("\n") {
+        let line = raw.trim_end()
+        if line.is_empty() {
+            out.push("")
+        } else {
+            let words = line.split(" ").filter { x => !x.is_empty() }
+            let cur = ""
+            let cur_w: u64 = 0
+            for word0 in words {
+                let word = word0.clone()
+                while width(word) > w {
+                    if cur_w > 0 {
+                        out.push(cur)
+                        cur = ""
+                        cur_w = 0
+                    }
+                    out.push(take_chars(word, w))
+                    word = drop_chars(word, w)
+                }
+                let ww = width(word)
+                if ww == 0 {
+                    let _ = ww
+                } else if cur_w == 0 {
+                    cur = word
+                    cur_w = ww
+                } else if cur_w + 1 + ww <= w {
+                    cur.push(" ")
+                    cur.push(word)
+                    cur_w += 1 + ww
+                } else {
+                    out.push(cur)
+                    cur = word
+                    cur_w = ww
+                }
+            }
+            if cur_w > 0 { out.push(cur) }
+        }
+    }
+    out
+}
+
+// ---- State and transitions ----
+
+pub struct TuiState {
+    pub path: str
+    pub src: str
+    pub spec: Spec
+    pub title: str
+    pub cur: Option<u64>
+    pub hints_shown: u64
+    pub show_solution: bool
+    pub scroll: u64
+    pub help: bool
+    pub error: str
+    pub quit: bool
+}
+
+pub fn new_state(move path: str, move src: str, move spec: Spec) -> TuiState {
+    let title = spec.heading(path)
+    let cur = spec.current()
+    TuiState {
+        path,
+        src,
+        spec,
+        title,
+        cur,
+        hints_shown: 0,
+        show_solution: false,
+        scroll: 0,
+        help: false,
+        error: "",
+        quit: false,
+    }
+}
+
+/// Applies the last-good source text; a parse error keeps the old view and sets `error`.
+pub fn reload(mut st: TuiState, move text: str) {
+    let parsed: Result<Spec, YamlError> = try {
+        Result.Ok(parse_spec(text)?)
+    } catch {
+        e => Result.Err(e),
+    }
+    match parsed {
+        .Err(e) => {
+            let line = error_line(e)
+            let msg = error_msg(e)
+            if line > 0 { st.error = "line $line: $msg" } else { st.error = msg }
+        },
+        .Ok(new_spec) => {
+            st.error = ""
+            st.src = text
+            st.title = new_spec.heading(st.path)
+            st.spec = new_spec
+            let new_cur = st.spec.current()
+            if new_cur != st.cur {
+                st.cur = new_cur
+                st.hints_shown = 0
+                st.show_solution = false
+                st.scroll = 0
+            } else if new_cur is .Some(idx) {
+                let nh = st.spec.steps[idx].hints.len()
+                if st.hints_shown > nh { st.hints_shown = nh }
+                if st.spec.steps[idx].solution.is_empty() { st.show_solution = false }
+            }
+        },
+    }
+}
+
+@derive(Copy, Eq)
+pub enum TuiEdit {
+    None,
+    MarkDone,
+    Undo,
+}
+
+/// Handles a key: updates in-memory state, or asks the shell to edit the spec.
+pub fn on_key(mut st: TuiState, key: Key) -> TuiEdit {
+    let ch: u8 = 0
+    if key is .Char(b) { ch = b }
+    if st.help {
+        if ch == 'q' {
+            st.quit = true
+            return .None
+        }
+        if ch == '?' {
+            st.help = false
+            return .None
+        }
+        return .None
+    }
+    match key {
+        .Up => {
+            if st.scroll > 0 { st.scroll -= 1 }
+        },
+        .Down => {
+            st.scroll += 1
+        },
+        .Char(b) => {
+            if b == 'q' || b == 3 {
+                st.quit = true
+            } else if b == '?' {
+                st.help = true
+            } else if b == 'j' {
+                st.scroll += 1
+            } else if b == 'k' {
+                if st.scroll > 0 { st.scroll -= 1 }
+            } else if b == 'h' {
+                if st.cur is .Some(idx) {
+                    if st.hints_shown < st.spec.steps[idx].hints.len() {
+                        st.hints_shown += 1
+                    }
+                }
+            } else if b == 's' {
+                if st.cur is .Some(idx) {
+                    if !st.spec.steps[idx].solution.is_empty() {
+                        st.show_solution = !st.show_solution
+                    }
+                }
+            } else if b == 'd' || b == 13 || b == 10 {
+                if st.cur is .Some(_) { return .MarkDone }
+            } else if b == 'u' {
+                if st.spec.last_done() is .Some(_) { return .Undo }
+            }
+        },
+    }
+    .None
+}
+
+// ---- Frame rendering ----
+
+priv fn sgr(s: str, code: str, styled: bool) -> str {
+    if !styled { return s.clone() }
+    let out = "\x1b["
+    out.push(code)
+    out.push("m")
+    out.push(s)
+    out.push("\x1b[0m")
+    out
+}
+
+priv fn sep_line(w: u64) -> str {
+    let s = " "
+    if w > 1 { s.push(std.text.repeat("─", w - 1)) }
+    s
+}
+
+priv fn fit_left_right(left: str, right: str, w: u64) -> str {
+    let wl = width(left)
+    let wr = width(right)
+    let out = ""
+    if wl + 1 + wr <= w {
+        out.push(left)
+        out.push(spaces(w - wl - wr))
+        out.push(right)
+        return out
+    }
+    let room: u64 = if w > wr + 1 { w - wr - 1 } else { 0 }
+    let l2 = clip(left, room)
+    let used = width(l2) + wr
+    out.push(l2)
+    if w > used { out.push(spaces(w - used)) }
+    out.push(clip(right, w))
+    out
+}
+
+priv fn push_wrapped(mut out: Vec<str>, text: str, w: u64, indent: str) {
+    let iw = width(indent)
+    let inner: u64 = if w > iw { w - iw } else { 1 }
+    for line in wrap(text, inner) {
+        if line.is_empty() {
+            out.push("")
+        } else {
+            let l = indent.clone()
+            l.push(line)
+            out.push(l)
+        }
+    }
+}
+
+priv fn build_help(mut body: Vec<str>, bw: u64) {
+    let lines = [
+        "Keys",
+        "",
+        "d / Enter   mark the current step done and advance",
+        "u           undo the last done step",
+        "h           reveal the next hint",
+        "s           show or hide the solution",
+        "j / k       scroll down / up (or arrow keys)",
+        "?           close this help",
+        "q           quit",
+    ]
+    for l in lines {
+        if l.is_empty() {
+            body.push("")
+        } else {
+            for w0 in wrap(l, bw) { body.push(w0.clone()) }
+        }
+    }
+}
+
+priv fn build_step(mut body: Vec<str>, st: TuiState, ci: u64, bw: u64, styled: bool) {
+    let title = "${ci + 1}. ${st.spec.steps[ci].title}"
+    for l in wrap(title, bw) {
+        body.push(sgr(l, "1", styled))
+    }
+    if !st.spec.steps[ci].why.is_empty() {
+        body.push("")
+        body.push(sgr("Why", "1", styled))
+        push_wrapped(mut body, st.spec.steps[ci].why, bw, "  ")
+    }
+    if !st.spec.steps[ci].task.is_empty() {
+        body.push("")
+        body.push(sgr("Task", "1", styled))
+        push_wrapped(mut body, st.spec.steps[ci].task, bw, "  ")
+    }
+    let nh = st.spec.steps[ci].hints.len()
+    if nh > 0 {
+        body.push("")
+        let head = ""
+        if st.hints_shown == 0 {
+            head.push("Hints  0/$nh — press h to reveal")
+        } else if st.hints_shown >= nh {
+            head.push("Hints  $nh/$nh — all shown")
+        } else {
+            head.push("Hints  ${st.hints_shown}/$nh — press h for more")
+        }
+        body.push(sgr(clip(head, bw), "1", styled))
+        for hi in 0..st.hints_shown {
+            let h = "• "
+            h.push(st.spec.steps[ci].hints[hi])
+            push_wrapped(mut body, h, bw, "  ")
+        }
+    }
+    if !st.spec.steps[ci].solution.is_empty() {
+        body.push("")
+        if st.show_solution {
+            body.push(sgr("Solution", "1", styled))
+            push_wrapped(mut body, st.spec.steps[ci].solution, bw, "  ")
+        } else {
+            body.push(sgr(clip("Solution  hidden — press s to show", bw), "2", styled))
+        }
+    }
+}
+
+/// Builds one full screen frame (rows lines, ANSI clear sequences, optional SGR styles).
+pub fn frame(st: TuiState, cols: u64, rows: u64, styled: bool) -> str {
+    if cols < 24 || rows < 6 {
+        return "jig: terminal too small (need at least 24x6)\x1b[K"
+    }
+    let w = cols - 1
+    let bw = w - 2
+    let total = st.spec.steps.len()
+    let done_n = st.spec.done_count()
+    let out = "\x1b[H"
+
+    let left = " Jig · "
+    left.push(st.title)
+    let right = if st.cur is .Some(ci) {
+        "${ci + 1}/$total · $done_n done"
+    } else {
+        "$total/$total · all done"
+    }
+    out.push(sgr(fit_left_right(left, right, w), "1", styled))
+    out.push("\x1b[K\r\n")
+    out.push(sgr(sep_line(w), "2", styled))
+    out.push("\x1b[K\r\n")
+
+    let body: Vec<str> = []
+    if st.help {
+        build_help(mut body, bw)
+    } else if st.cur is .Some(ci) {
+        build_step(mut body, st, ci, bw, styled)
+    } else {
+        body.push("")
+        body.push(sgr("All steps done. Nice work.", "1", styled))
+        body.push("")
+        body.push("Press u to undo the last done step, q to quit.")
+    }
+
+    let has_err = !st.error.is_empty()
+    let reserved: u64 = if has_err { 4 } else { 3 }
+    let body_h: u64 = if rows > reserved { rows - reserved } else { 1 }
+    let max_scroll: u64 = if body.len() > body_h { body.len() - body_h } else { 0 }
+    let s0: u64 = if st.scroll < max_scroll { st.scroll } else { max_scroll }
+    for r in 0..body_h {
+        let k = s0 + r
+        if k < body.len() {
+            let l = "  "
+            l.push(body[k])
+            out.push(l)
+        }
+        out.push("\x1b[K\r\n")
+    }
+    if has_err {
+        let e = " ! "
+        e.push(st.error)
+        out.push(sgr(clip(e, w), "31", styled))
+        out.push("\x1b[K\r\n")
+    }
+    out.push(sgr(clip(" d done · h hint · s solution · u undo · j/k scroll · ? help · q quit", w), "2", styled))
+    out.push("\x1b[K")
+    out
+}
+
+// ---- Shell: raw mode, poll loop, file watch ----
+
+priv fn enter_raw() -> Option<std.sys.TtyMode> needs { std.sys.Tty } {
+    let fd = std.os.from_raw(0)
+    let rr: Result<std.sys.TtyMode, u8> = try {
+        Result.Ok(std.sys.Tty.raw_mode(fd)?)
+    } catch {
+        std.sys.IoError { .. } => Result.Err(1),
+    }
+    let _ = std.os.into_raw(move fd)
+    match rr {
+        .Ok(m) => .Some(m),
+        .Err(_) => .None,
+    }
+}
+
+priv fn leave_raw(mode: std.sys.TtyMode) needs { std.sys.Tty } {
+    let fd = std.os.from_raw(0)
+    let _ = try {
+        std.sys.Tty.restore(fd, mode)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let _ = std.os.into_raw(move fd)
+}
+
+priv fn term_size() -> (u64, u64) needs { std.sys.Tty } {
+    let fd = std.os.from_raw(1)
+    let rr: Result<std.sys.Winsize, u8> = try {
+        Result.Ok(std.sys.Tty.winsize(fd)?)
+    } catch {
+        std.sys.IoError { .. } => Result.Err(1),
+    }
+    let _ = std.os.into_raw(move fd)
+    match rr {
+        .Ok(ws) => (ws.cols.to_u64(), ws.rows.to_u64()),
+        .Err(_) => (80, 24),
+    }
+}
+
+priv fn write_ok(s: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(s)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn read_stdin(mut buf: std.bytes.Bytes) -> u64 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.read_in(mut buf)?
+    } catch {
+        std.sys.IoError { .. } => 0,
+    }
+}
+
+priv fn close_poller(mut poller: std.sys.Poller) needs { std.sys.Poll } {
+    let _ = try {
+        std.sys.Poll.close(mut poller)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn apply_edit(mut st: TuiState, mark: bool) needs { std.sys.Fs } {
+    let idx_opt: Option<u64> = if mark { st.cur } else { st.spec.last_done() }
+    let .Some(idx) = idx_opt else { return }
+    match set_done(st.src, st.spec.steps[idx], mark) {
+        .Changed { text } => {
+            let wr: Result<(), u8> = try {
+                std.sys.Fs.write_atomic(st.path, text)?
+                Result.Ok(())
+            } catch {
+                std.sys.IoError { .. } => Result.Err(1),
+            }
+            let .Ok(_) = wr else {
+                st.error = "cannot write `${st.path}`"
+                return
+            }
+            reload(mut st, move text)
+        },
+        .Unchanged => {},
+        .Broken { line, msg } => {
+            st.error = "line $line: $msg"
+        },
+    }
+}
+
+pub fn run_tui(move path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Env } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        std.sys.Stdio.eprintln("jig: `tui` needs a terminal")
+        return 2
+    }
+    let loaded = load_spec(path)
+    let .Ok(spec) = loaded else { return 1 }
+    let src = std.sys.Fs.read_text(path) ?? ""
+    let st = new_state(move path, move src, spec)
+    let styled = (std.sys.Env.var("NO_COLOR") ?? "").is_empty()
+
+    let mode_opt = enter_raw()
+    let .Some(mode) = mode_opt else {
+        std.sys.Stdio.eprintln("jig: cannot put the terminal in raw mode")
+        return 1
+    }
+    let pr: Result<std.sys.Poller, u8> = try {
+        Result.Ok(std.sys.Poll.open()?)
+    } catch {
+        std.sys.IoError { .. } => Result.Err(1),
+    }
+    let .Ok(poller) = pr else {
+        leave_raw(mode)
+        std.sys.Stdio.eprintln("jig: cannot open the poller")
+        return 1
+    }
+    let token = std.sys.Token { raw: 1 }
+    let reg: Result<(), u8> = try {
+        std.sys.Poll.register(mut poller, 0, token, std.sys.Interest.of(.Readable))?
+        Result.Ok(())
+    } catch {
+        std.sys.IoError { .. } => Result.Err(1),
+    }
+    let .Ok(_) = reg else {
+        close_poller(mut poller)
+        leave_raw(mode)
+        std.sys.Stdio.eprintln("jig: cannot watch the terminal input")
+        return 1
+    }
+
+    let running = write_ok("\x1b[?1049h\x1b[?25l")
+    let events: Vec<std.sys.PollEvent> = []
+    let last_cols: u64 = 0
+    let last_rows: u64 = 0
+    let dirty = true
+    while running && !st.quit {
+        let (cols, rows) = term_size()
+        if dirty || cols != last_cols || rows != last_rows {
+            if !write_ok(frame(st, cols, rows, styled)) { break }
+            last_cols = cols
+            last_rows = rows
+            dirty = false
+        }
+        let wr: Result<u64, u8> = try {
+            Result.Ok(std.sys.Poll.wait(mut poller, mut events, Option.Some(200_000_000))?)
+        } catch {
+            std.sys.IoError { .. } => Result.Err(1),
+        }
+        let .Ok(count) = wr else { break }
+        if count > 0 {
+            let buf = std.bytes.Bytes.with_capacity(256)
+            let got = read_stdin(mut buf)
+            if got == 0 { break }
+            let keys = decode_keys(buf.view_of())
+            for key in keys {
+                match on_key(mut st, key) {
+                    .None => {},
+                    .MarkDone => apply_edit(mut st, true),
+                    .Undo => apply_edit(mut st, false),
+                }
+                dirty = true
+            }
+        }
+        let now = spec_src(st.path)
+        if now is .Some(t) {
+            if t != st.src {
+                reload(mut st, move t)
+                dirty = true
+            } else if !st.error.is_empty() {
+                // The file is back to the last good text (or was unreadable before).
+                st.error = ""
+                dirty = true
+            }
+        } else {
+            let missing = "cannot read `${st.path}`"
+            if st.error != missing {
+                st.error = missing
+                dirty = true
+            }
+        }
+    }
+
+    let _ = write_ok("\x1b[0m\x1b[?25h\x1b[?1049l")
+    leave_raw(mode)
+    close_poller(mut poller)
+    0
+}

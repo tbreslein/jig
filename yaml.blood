@@ -1,0 +1,179 @@
+namespace jig
+
+/// A failure while reading or decoding the YAML subset. `line` is 1-based.
+pub enum YamlError {
+    Bad { line: u64, msg: str },
+}
+
+pub fn error_line(e: YamlError) -> u64 {
+    match e {
+        .Bad { line, .. } => line,
+    }
+}
+
+pub fn error_msg(e: YamlError) -> str {
+    match e {
+        .Bad { msg, .. } => msg.clone(),
+    }
+}
+
+/// One raw source line split into indentation and trimmed text.
+pub struct Line {
+    pub no: u64
+    pub indent: u64
+    pub text: str
+    pub raw: str
+}
+
+/// Splits source into lines; refuses tabs in indentation.
+pub fn lines_of(src: str) -> Vec<Line> fails { YamlError } {
+    let out: Vec<Line> = []
+    let parts = src.split("\n")
+    for idx in 0..parts.len() {
+        let raw = parts[idx].clone()
+        let no = idx + 1
+        let i = 0
+        while i < raw.len() && raw.byte(i) == ' ' { i += 1 }
+        if i < raw.len() && raw.byte(i) == '\t' {
+            fail YamlError.Bad { line: no, msg: "tab in indentation; use spaces" }
+        }
+        let text = raw[i..].trim_end()
+        out.push(Line { no, indent: i, text, raw })
+    }
+    out
+}
+
+pub fn is_block_header(v: str) -> bool {
+    v == "|" || v == "|-" || v == ">" || v == ">-"
+}
+
+/// Index of the first line at or after `i` that is neither blank nor a comment.
+pub fn skip_skippable(lines: Vec<Line>, i: u64) -> u64 {
+    let j = i
+    while j < lines.len() && (lines[j].text.is_empty() || lines[j].text.byte(0) == '#') {
+        j += 1
+    }
+    j
+}
+
+/// Splits `key: value`; either side may be empty.
+pub fn split_key(text: str, no: u64) -> (str, str) fails { YamlError } {
+    let pos = text.find(":") ?? text.len()
+    if pos == text.len() {
+        fail YamlError.Bad { line: no, msg: "expected `key: value`" }
+    }
+    let key = text[..pos].trim()
+    if key.is_empty() {
+        fail YamlError.Bad { line: no, msg: "missing key before `:`" }
+    }
+    let val = text[pos + 1..].trim()
+    (key, val)
+}
+
+/// Decodes a single-line YAML scalar: plain, 'single' or "double" quoted.
+pub fn parse_scalar(text: str, no: u64) -> str fails { YamlError } {
+    let t = text.trim()
+    if t.is_empty() {
+        fail YamlError.Bad { line: no, msg: "missing value" }
+    }
+    let first = t.byte(0)
+    if first == '"' { return parse_double(t, no)? }
+    if first == '\'' { return parse_single(t, no)? }
+    if first == '[' || first == '{' {
+        fail YamlError.Bad { line: no, msg: "flow collections are not supported; use a block list or mapping" }
+    }
+    if first == '&' || first == '*' {
+        fail YamlError.Bad { line: no, msg: "YAML anchors and aliases are not supported" }
+    }
+    if first == '!' {
+        fail YamlError.Bad { line: no, msg: "YAML tags are not supported" }
+    }
+    if first == '|' || first == '>' {
+        fail YamlError.Bad { line: no, msg: "unsupported block scalar header `$t`; use |, |-, > or >-" }
+    }
+    if first == '#' {
+        fail YamlError.Bad { line: no, msg: "missing value" }
+    }
+    // A plain scalar ends at ` #`, which starts a trailing comment.
+    let end = t.len()
+    let i = 0
+    while i < t.len() {
+        if t.byte(i) == '#' && i > 0 && t.byte(i - 1) == ' ' {
+            end = i
+            break
+        }
+        i += 1
+    }
+    let out = t[..end].trim_end()
+    if out.is_empty() {
+        fail YamlError.Bad { line: no, msg: "missing value" }
+    }
+    out
+}
+
+priv fn parse_double(t: str, no: u64) -> str fails { YamlError } {
+    let out = ""
+    let i = 1
+    let start = 1
+    let n = t.len()
+    while i < n {
+        let b = t.byte(i)
+        if b == '"' {
+            if i > start { out.push(t[start..i]) }
+            check_trailer(t, i + 1, no)?
+            return out
+        }
+        if b == '\\' {
+            if i > start { out.push(t[start..i]) }
+            i += 1
+            if i >= n {
+                fail YamlError.Bad { line: no, msg: "unterminated escape in double-quoted string" }
+            }
+            let e = t.byte(i)
+            if e == 'n' { out.push("\n") }
+            else if e == 't' { out.push("\t") }
+            else if e == 'r' { out.push("\r") }
+            else if e == '"' { out.push("\"") }
+            else if e == '\\' { out.push("\\") }
+            else if e == '/' { out.push("/") }
+            else { fail YamlError.Bad { line: no, msg: "unsupported escape in double-quoted string" } }
+            i += 1
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    fail YamlError.Bad { line: no, msg: "unterminated double-quoted string" }
+}
+
+priv fn parse_single(t: str, no: u64) -> str fails { YamlError } {
+    let out = ""
+    let i = 1
+    let start = 1
+    let n = t.len()
+    while i < n {
+        let b = t.byte(i)
+        if b == '\'' {
+            if i + 1 < n && t.byte(i + 1) == '\'' {
+                if i > start { out.push(t[start..i]) }
+                out.push("'")
+                i += 2
+                start = i
+            } else {
+                if i > start { out.push(t[start..i]) }
+                check_trailer(t, i + 1, no)?
+                return out
+            }
+        } else {
+            i += 1
+        }
+    }
+    fail YamlError.Bad { line: no, msg: "unterminated single-quoted string" }
+}
+
+priv fn check_trailer(t: str, from: u64, no: u64) -> () fails { YamlError } {
+    let rest = t[from..].trim()
+    if !rest.is_empty() && rest.byte(0) != '#' {
+        fail YamlError.Bad { line: no, msg: "unexpected text after quoted string" }
+    }
+}

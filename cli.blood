@@ -1,0 +1,382 @@
+namespace jig
+
+@derive(Copy, Eq)
+pub enum Op {
+    Next,
+    Hint,
+    Solve,
+    Done,
+    Undo,
+    List,
+    Check,
+}
+
+pub struct Invocation {
+    pub path: str
+    pub op: Op
+    pub selector: str
+    pub n: u64
+    pub json: bool
+}
+
+/// The result of parsing argv (without the program name).
+pub enum Parsed {
+    Help,
+    Version,
+    Tui { path: str },
+    Run { inv: Invocation },
+    Bad { msg: str },
+}
+
+pub fn parse_count(s: str) -> Option<u64> {
+    let r: Option<u64> = try {
+        .Some(std.num.parse_u64(s)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    r
+}
+
+pub fn parse_args(args: Vec<str>) -> Parsed {
+    let n = args.len()
+    if n == 0 { return .Help }
+    let a0 = args[0]
+    if a0 == "-h" || a0 == "--help" || a0 == "help" { return .Help }
+    if a0 == "--version" || a0 == "-V" { return .Version }
+    if a0.starts_with("-") {
+        return .Bad { msg: "expected a spec file path, found flag `$a0`" }
+    }
+    let path = a0.clone()
+    if n == 1 { return .Help }
+    let a1 = args[1]
+    if a1 == "-h" || a1 == "--help" || a1 == "help" { return .Help }
+    if a1 == "tui" {
+        if n > 2 { return .Bad { msg: "`tui` takes no extra arguments" } }
+        return .Tui { path }
+    }
+    let op: Op = .Next
+    if a1 == "next" { op = .Next }
+    else if a1 == "hint" { op = .Hint }
+    else if a1 == "solve" { op = .Solve }
+    else if a1 == "done" { op = .Done }
+    else if a1 == "undo" { op = .Undo }
+    else if a1 == "list" { op = .List }
+    else if a1 == "check" { op = .Check }
+    else { return .Bad { msg: "unknown command `$a1`" } }
+    let inv = Invocation { path, op, selector: "", n: 0, json: false }
+    let i = 2
+    while i < n {
+        let a = args[i]
+        if a == "--json" {
+            inv.json = true
+        } else if a == "-h" || a == "--help" {
+            return .Help
+        } else if a == "--undo" {
+            if inv.op is .Done { inv.op = .Undo }
+            else { return .Bad { msg: "`--undo` only goes with `done`" } }
+        } else if a == "-n" || a == "--n" {
+            if !(inv.op is .Hint) { return .Bad { msg: "`$a` only goes with `hint`" } }
+            i += 1
+            if i >= n { return .Bad { msg: "`$a` needs a hint number" } }
+            let v = args[i]
+            let .Some(k) = parse_count(v) else {
+                return .Bad { msg: "invalid hint number `$v`" }
+            }
+            if k == 0 { return .Bad { msg: "hint numbers start at 1" } }
+            inv.n = k
+        } else if a.starts_with("-") {
+            return .Bad { msg: "unknown flag `$a`" }
+        } else {
+            if !inv.selector.is_empty() {
+                return .Bad { msg: "unexpected argument `$a`" }
+            }
+            inv.selector = a.clone()
+        }
+        i += 1
+    }
+    if !inv.selector.is_empty() && (inv.op is .Next || inv.op is .List || inv.op is .Check) {
+        return .Bad { msg: "`$a1` takes no step selector" }
+    }
+    .Run { inv }
+}
+
+priv fn load_spec(path: str) -> Result<Spec, u8> needs { std.sys.Fs, std.sys.Stdio } {
+    let r: Result<str, u8> = try {
+        Result.Ok(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => Result.Err(1),
+        std.Malformed { .. } => Result.Err(1),
+    }
+    let .Ok(src) = r else {
+        std.sys.Stdio.eprintln("jig: cannot read `$path`")
+        return Result.Err(1)
+    }
+    let p: Result<Spec, YamlError> = try {
+        Result.Ok(parse_spec(src)?)
+    } catch {
+        e => Result.Err(e),
+    }
+    match p {
+        .Ok(spec) => Result.Ok(spec),
+        .Err(e) => {
+            let line = error_line(e)
+            let msg = error_msg(e)
+            if line > 0 {
+                std.sys.Stdio.eprintln("jig: $path:$line: $msg")
+            } else {
+                std.sys.Stdio.eprintln("jig: $path: $msg")
+            }
+            Result.Err(1)
+        },
+    }
+}
+
+priv fn resolve(spec: Spec, sel: str, path: str) -> Result<Option<u64>, u8> needs { std.sys.Stdio } {
+    if sel.is_empty() { return Result.Ok(spec.current()) }
+    match spec.find(sel) {
+        .Some(i) => Result.Ok(Option.Some(i)),
+        .None => {
+            std.sys.Stdio.eprintln("jig: $path: no step `$sel`")
+            Result.Err(2)
+        },
+    }
+}
+
+pub fn exec(inv: Invocation) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if inv.op is .Check { return exec_check(inv)? }
+    let loaded = load_spec(inv.path)
+    let .Ok(spec) = loaded else { return 1 }
+    match inv.op {
+        .Check => 0,
+        .Next => {
+            let text = if inv.json {
+                next_json(spec, inv.path, spec.current())
+            } else {
+                next_text(spec, inv.path)
+            }
+            std.sys.Stdio.write_out(text)?
+            0
+        },
+        .List => {
+            let text = if inv.json { list_json(spec, inv.path) } else { list_text(spec, inv.path) }
+            std.sys.Stdio.write_out(text)?
+            0
+        },
+        .Hint => {
+            let r = resolve(spec, inv.selector, inv.path)
+            let idx_opt = match r { .Ok(v) => v, .Err(code) => return code }
+            let .Some(idx) = idx_opt else {
+                let text = if inv.json { hint_none_json() } else { "All steps done.\n" }
+                std.sys.Stdio.write_out(text)?
+                return 0
+            }
+            if inv.n > 0 && inv.n > spec.steps[idx].hints.len() {
+                std.sys.Stdio.eprintln("jig: step ${idx + 1} has ${spec.steps[idx].hints.len()} hints, no hint ${inv.n}")
+                return 2
+            }
+            let text = if inv.json {
+                hints_json(spec.steps[idx], idx, inv.n)
+            } else {
+                hint_text(spec, inv.path, idx, inv.n)
+            }
+            std.sys.Stdio.write_out(text)?
+            0
+        },
+        .Solve => {
+            let r = resolve(spec, inv.selector, inv.path)
+            let idx_opt = match r { .Ok(v) => v, .Err(code) => return code }
+            let .Some(idx) = idx_opt else {
+                let text = if inv.json { solve_none_json() } else { "All steps done.\n" }
+                std.sys.Stdio.write_out(text)?
+                return 0
+            }
+            let text = if inv.json {
+                solve_json(spec.steps[idx], idx)
+            } else {
+                solve_text(spec, inv.path, idx)
+            }
+            std.sys.Stdio.write_out(text)?
+            0
+        },
+        .Done => do_done(inv, spec)?,
+        .Undo => do_undo(inv, spec)?,
+    }
+}
+
+priv fn do_done(inv: Invocation, spec: Spec) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let r = resolve(spec, inv.selector, inv.path)
+    let idx_opt = match r { .Ok(v) => v, .Err(code) => return code }
+    let .Some(idx) = idx_opt else {
+        let text = if inv.json { next_json(spec, inv.path, Option.None) } else { "All steps done.\n" }
+        std.sys.Stdio.write_out(text)?
+        return 0
+    }
+    if spec.steps[idx].done {
+        let text = if inv.json {
+            next_json(spec, inv.path, spec.current())
+        } else {
+            "Step ${idx + 1}. ${spec.steps[idx].title} is already done.\n"
+        }
+        std.sys.Stdio.write_out(text)?
+        return 0
+    }
+    let src = spec_src(inv.path) ?? ""
+    if src.is_empty() {
+        std.sys.Stdio.eprintln("jig: cannot read `${inv.path}`")
+        return 1
+    }
+    match set_done(src, spec.steps[idx], true) {
+        .Changed { text } => {
+            std.sys.Fs.write_atomic(inv.path, text)?
+            let parsed: Result<Spec, YamlError> = try {
+                Result.Ok(parse_spec(text)?)
+            } catch {
+                e => Result.Err(e),
+            }
+            let .Ok(spec2) = parsed else {
+                std.sys.Stdio.eprintln("jig: internal error: edited spec no longer parses")
+                return 1
+            }
+            if inv.json {
+                std.sys.Stdio.write_out(next_json(spec2, inv.path, spec2.current()))?
+            } else {
+                let out = "Marked ${idx + 1}. ${spec.steps[idx].title} done.\n"
+                match spec2.current() {
+                    .Some(j) => {
+                        out.push("Next: ${j + 1}/${spec2.steps.len()} ${spec2.steps[j].title}\n")
+                    },
+                    .None => out.push("All steps done.\n"),
+                }
+                std.sys.Stdio.write_out(out)?
+            }
+            0
+        },
+        .Unchanged => 0,
+        .Broken { line, msg } => {
+            std.sys.Stdio.eprintln("jig: ${inv.path}:$line: $msg")
+            1
+        },
+    }
+}
+
+priv fn do_undo(inv: Invocation, spec: Spec) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let idx_opt: Option<u64> = .None
+    if inv.selector.is_empty() {
+        idx_opt = spec.last_done()
+    } else {
+        match spec.find(inv.selector) {
+            .Some(i) => { idx_opt = .Some(i) }
+            .None => {
+                std.sys.Stdio.eprintln("jig: ${inv.path}: no step `${inv.selector}`")
+                return 2
+            },
+        }
+    }
+    let .Some(idx) = idx_opt else {
+        let text = if inv.json {
+            next_json(spec, inv.path, spec.current())
+        } else {
+            "Nothing to undo.\n"
+        }
+        std.sys.Stdio.write_out(text)?
+        return 0
+    }
+    if !spec.steps[idx].done {
+        let text = if inv.json {
+            next_json(spec, inv.path, spec.current())
+        } else {
+            "Step ${idx + 1}. ${spec.steps[idx].title} is not done.\n"
+        }
+        std.sys.Stdio.write_out(text)?
+        return 0
+    }
+    let src = spec_src(inv.path) ?? ""
+    if src.is_empty() {
+        std.sys.Stdio.eprintln("jig: cannot read `${inv.path}`")
+        return 1
+    }
+    match set_done(src, spec.steps[idx], false) {
+        .Changed { text } => {
+            std.sys.Fs.write_atomic(inv.path, text)?
+            let parsed: Result<Spec, YamlError> = try {
+                Result.Ok(parse_spec(text)?)
+            } catch {
+                e => Result.Err(e),
+            }
+            let .Ok(spec2) = parsed else {
+                std.sys.Stdio.eprintln("jig: internal error: edited spec no longer parses")
+                return 1
+            }
+            if inv.json {
+                std.sys.Stdio.write_out(next_json(spec2, inv.path, spec2.current()))?
+            } else {
+                std.sys.Stdio.write_out("Reopened ${idx + 1}. ${spec.steps[idx].title}.\n")?
+            }
+            0
+        },
+        .Unchanged => 0,
+        .Broken { line, msg } => {
+            std.sys.Stdio.eprintln("jig: ${inv.path}:$line: $msg")
+            1
+        },
+    }
+}
+
+priv fn spec_src(path: str) -> Option<str> needs { std.sys.Fs } {
+    let r: Result<str, u8> = try {
+        Result.Ok(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => Result.Err(1),
+        std.Malformed { .. } => Result.Err(1),
+    }
+    match r {
+        .Ok(s) => .Some(s),
+        .Err(_) => .None,
+    }
+}
+
+priv fn exec_check(inv: Invocation) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let r: Result<str, u8> = try {
+        Result.Ok(std.sys.Fs.read_text(inv.path)?)
+    } catch {
+        std.sys.IoError { .. } => Result.Err(1),
+        std.Malformed { .. } => Result.Err(1),
+    }
+    let .Ok(src) = r else {
+        if inv.json {
+            std.sys.Stdio.write_out(check_err_json(0, "cannot read the spec file"))?
+        } else {
+            std.sys.Stdio.eprintln("jig: cannot read `${inv.path}`")
+        }
+        return 1
+    }
+    let p: Result<Spec, YamlError> = try {
+        Result.Ok(parse_spec(src)?)
+    } catch {
+        e => Result.Err(e),
+    }
+    match p {
+        .Ok(spec) => {
+            let text = if inv.json {
+                check_ok_json(spec, inv.path)
+            } else {
+                check_ok_text(spec, inv.path)
+            }
+            std.sys.Stdio.write_out(text)?
+            0
+        },
+        .Err(e) => {
+            let line = error_line(e)
+            let msg = error_msg(e)
+            if inv.json {
+                std.sys.Stdio.write_out(check_err_json(line, msg))?
+            } else if line > 0 {
+                std.sys.Stdio.eprintln("jig: ${inv.path}:$line: $msg")
+            } else {
+                std.sys.Stdio.eprintln("jig: ${inv.path}: $msg")
+            }
+            1
+        },
+    }
+}

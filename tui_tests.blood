@@ -1,0 +1,199 @@
+namespace jig
+
+priv const TUI_SRC: str = r#"title: Demo
+steps:
+  - title: First step
+    why: |
+      Why one.
+    task: |
+      Task one.
+    hints:
+      - hint one
+      - hint two
+    solution: |
+      Solution one.
+  - title: Second step
+    task: |
+      Task two.
+"#
+
+priv fn mk_state() -> TuiState fails { YamlError } {
+    let spec = parse_spec(TUI_SRC)?
+    new_state("demo.yaml", TUI_SRC.clone(), spec)
+}
+
+test "decode keys" {
+    let a = decode_keys(b"dj?")
+    assert a.len() == 3
+    assert a[0] == Key.Char('d') && a[1] == Key.Char('j') && a[2] == Key.Char('?')
+    let b = decode_keys(b"\x1b[A\x1b[B\x1bOA")
+    assert b.len() == 3
+    assert b[0] == Key.Up && b[1] == Key.Down && b[2] == Key.Up
+    assert decode_keys(b"\x1b").len() == 0
+    assert decode_keys(b"\x1b[C").len() == 0
+}
+
+test "width and slicing helpers" {
+    assert width("hello") == 5
+    assert width("héllo") == 5
+    assert width("") == 0
+    assert take_chars("héllo", 2) == "hé"
+    assert drop_chars("héllo", 2) == "llo"
+    assert clip("abcdef", 3) == "abc"
+    assert clip("abc", 5) == "abc"
+    assert spaces(3) == "   "
+}
+
+test "wrap words, long words and blank lines" {
+    let a = wrap("one two three four", 7)
+    assert a.len() == 3
+    assert a[0] == "one two" && a[1] == "three" && a[2] == "four"
+    let b = wrap("abcdefghij", 4)
+    assert b.len() == 3
+    assert b[0] == "abcd" && b[1] == "efgh" && b[2] == "ij"
+    let c = wrap("para one\n\npara two\n", 20)
+    assert c.len() == 3
+    assert c[0] == "para one" && c[1] == "" && c[2] == "para two"
+}
+
+test "on_key reveals hints progressively and caps" {
+    let st = mk_state()?
+    assert on_key(mut st, .Char('h')) is .None
+    assert st.hints_shown == 1
+    assert on_key(mut st, .Char('h')) is .None
+    assert st.hints_shown == 2
+    assert on_key(mut st, .Char('h')) is .None
+    assert st.hints_shown == 2
+}
+
+test "on_key toggles solution, scroll, help, quit" {
+    let st = mk_state()?
+    assert on_key(mut st, .Char('s')) is .None
+    assert st.show_solution
+    assert on_key(mut st, .Char('s')) is .None
+    assert !st.show_solution
+    assert on_key(mut st, .Char('j')) is .None
+    assert st.scroll == 1
+    assert on_key(mut st, .Down) is .None
+    assert st.scroll == 2
+    assert on_key(mut st, .Char('k')) is .None
+    assert st.scroll == 1
+    assert on_key(mut st, .Up) is .None
+    assert on_key(mut st, .Up) is .None
+    assert st.scroll == 0
+    assert on_key(mut st, .Char('?')) is .None
+    assert st.help
+    // keys other than ?/q are ignored while help is open
+    assert on_key(mut st, .Char('h')) is .None
+    assert st.hints_shown == 0
+    assert on_key(mut st, .Char('?')) is .None
+    assert !st.help
+    assert on_key(mut st, .Char('q')) is .None
+    assert st.quit
+    let st2 = mk_state()?
+    assert on_key(mut st2, .Char(3)) is .None
+    assert st2.quit
+}
+
+test "on_key edits: d and u" {
+    let st = mk_state()?
+    assert on_key(mut st, .Char('d')) is .MarkDone
+    assert on_key(mut st, .Char(13)) is .MarkDone
+    assert on_key(mut st, .Char(10)) is .MarkDone
+    assert on_key(mut st, .Char('u')) is .None
+    assert on_key(mut st, .Char('s')) is .None
+    assert on_key(mut st, .Char('?')) is .None
+    assert on_key(mut st, .Char('?')) is .None
+    reload(mut st, move TUI_SRC.replace("  - title: First step\n", "  - title: First step\n    done: true\n"))
+    assert st.cur == .Some(1)
+    assert on_key(mut st, .Char('d')) is .MarkDone
+    assert on_key(mut st, .Char('u')) is .Undo
+}
+
+test "frame layout, hints, solution, help and rows" {
+    let st = mk_state()?
+    let f = frame(st, 60, 16, false)
+    assert f.starts_with("\x1b[H")
+    assert f.split("\n").len() == 16
+    assert f.contains("Jig · Demo")
+    assert f.contains("1/2 · 0 done")
+    assert f.contains("1. First step")
+    assert f.contains("Why one.")
+    assert f.contains("Task one.")
+    assert !f.contains("hint one")
+    assert f.contains("Solution  hidden — press s to show")
+    assert f.contains("d done")
+
+    assert on_key(mut st, .Char('h')) is .None
+    let f1 = frame(st, 60, 20, false)
+    assert f1.contains("Hints  1/2")
+    assert f1.contains("hint one")
+    assert !f1.contains("hint two")
+
+    assert on_key(mut st, .Char('s')) is .None
+    let f2 = frame(st, 60, 20, false)
+    assert f2.contains("Solution\n  Solution one.") || f2.contains("Solution")
+    assert f2.contains("Solution one.")
+
+    assert on_key(mut st, .Char('?')) is .None
+    let f3 = frame(st, 60, 20, false)
+    assert f3.contains("Keys")
+    assert f3.contains("mark the current step done")
+}
+
+test "styled frame has sgr codes and no color has none" {
+    let st = mk_state()?
+    let plain = frame(st, 60, 12, false)
+    assert !plain.contains("\x1b[1m")
+    let styled = frame(st, 60, 12, true)
+    assert styled.contains("\x1b[1m")
+}
+
+test "frame shows all done when every step is done" {
+    let src = "steps:\n  - title: Only\n    task: t\n    done: true\n"
+    let spec = parse_spec(src)?
+    let st = new_state("x.yaml", src, spec)
+    assert st.cur is .None
+    let f = frame(st, 50, 10, false)
+    assert f.contains("1/1 · all done")
+    assert f.contains("All steps done. Nice work.")
+}
+
+test "frame shows error line without dropping last good view" {
+    let st = mk_state()?
+    reload(mut st, move "steps:\n  - title: Broken\n")
+    assert st.error.contains("line 2")
+    assert st.title == "Demo"
+    assert st.cur == .Some(0)
+    let f = frame(st, 70, 14, false)
+    assert f.contains("! line 2")
+    assert f.contains("step is missing `task`")
+    assert f.contains("First step")
+}
+
+test "reload keeps reveals on same step and resets on step change" {
+    let st = mk_state()?
+    assert on_key(mut st, .Char('h')) is .None
+    assert on_key(mut st, .Char('h')) is .None
+    assert on_key(mut st, .Char('s')) is .None
+    assert st.hints_shown == 2 && st.show_solution
+    // same step edited (adds a hint): reveals kept, show_solution kept
+    let same = TUI_SRC.replace("      - hint two\n", "      - hint two\n      - hint three\n")
+    reload(mut st, move same)
+    assert st.cur == .Some(0)
+    assert st.hints_shown == 2
+    assert st.show_solution
+    assert st.spec.steps[0].hints.len() == 3
+    // moving to the next step resets reveals
+    let next = TUI_SRC.replace("  - title: First step\n", "  - title: First step\n    done: true\n")
+    reload(mut st, move next)
+    assert st.cur == .Some(1)
+    assert st.hints_shown == 0
+    assert !st.show_solution
+}
+
+test "frame shrinks to tiny terminal message" {
+    let st = mk_state()?
+    let f = frame(st, 10, 3, false)
+    assert f == "jig: terminal too small (need at least 24x6)\x1b[K"
+}

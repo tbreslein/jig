@@ -1,0 +1,131 @@
+# A jig spec for building a small todo CLI by hand.
+# Run `jig examples/todo.yaml tui` to work through it step by step.
+title: Todo CLI
+
+steps:
+  - id: args
+    title: Parse the command line
+    why: |
+      Everything else hangs off the command names, so we fix the
+      interface first. Choosing "add / list / done" now tells the
+      storage step exactly what it must support.
+    task: |
+      Accept `todo add <text>`, `todo list`, and `todo done <n>`.
+      With no arguments, print a usage line and exit 1.
+      Anything unknown should print the same usage and exit 1.
+    hints:
+      - Read the arguments with std.os.args(); index 0 is the first argument, not the program name.
+      - The first argument picks the command and the rest is its payload.
+      - A match on args[0] keeps the dispatch in one readable place.
+    solution: |
+      let args = std.os.args()
+      if args.len() == 0 { usage(); return 1 }
+      match args[0] {
+        "add" => add(args),
+        "list" => list(args),
+        "done" => done(args),
+        _ => { usage(); 1 },
+      }
+
+  - id: storage
+    title: Load and save the list
+    why: |
+      One place should own the file format, so later steps never touch
+      the filesystem directly. Keeping the file trivial (one item per
+      line) means no parser and no dependency.
+    task: |
+      Store items in `todo.txt` next to where the program runs, one
+      item per line. Loading a missing file gives an empty list.
+      Saving rewrites the whole file.
+    hints:
+      - Read with std.sys.Fs.read_text and treat the failure as an empty list.
+      - Split the text on "\n" and drop empty lines.
+      - Write with std.sys.Fs.write_atomic so a crash never leaves half a file.
+    solution: |
+      fn load() -> Vec<str> {
+        let text = std.sys.Fs.read_text("todo.txt") ?? ""
+        text.lines().filter { l => !l.is_empty() }
+      }
+      fn save(items: Vec<str>) {
+        let out = ""
+        for item in items { out.push(item); out.push("\n") }
+        std.sys.Fs.write_atomic("todo.txt", out) ?? ()
+      }
+
+  - id: add
+    title: Implement todo add
+    why: |
+      Add is the first command that both reads and writes state, so it
+      proves the storage layer works end to end before we build on it.
+    task: |
+      `todo add <text>` appends one line to the list and prints
+      "added: <text>". All words after `add` joined by spaces are the
+      text. With no text, print the usage line and exit 1.
+    hints:
+      - args[1..] is the payload; join it with " ".
+      - Remember std.text.join takes a Vec<str> and a separator.
+      - Load, push, save, then print the confirmation.
+    solution: |
+      fn add(args: Vec<str>) -> u8 {
+        if args.len() < 2 { usage(); return 1 }
+        let text = std.text.join(args[1..], " ")
+        let items = load()
+        items.push(text)
+        save(items)
+        std.sys.Stdio.write_out("added: $text\n") ?? ()
+        0
+      }
+
+  - id: list
+    title: Implement todo list
+    why: |
+      Listing is read-only, so it lets you check what add stored
+      without risking the data again. Numbering here becomes the
+      contract for the done command.
+    task: |
+      `todo list` prints each item as "1. first item", "2. second
+      item", and so on. An empty list prints "nothing to do" and
+      exits 0.
+    hints:
+      - Loop over the loaded items with the index, and print index + 1.
+      - You can build the whole output in one string and write it once.
+    solution: |
+      fn list(args: Vec<str>) -> u8 {
+        let items = load()
+        if items.len() == 0 {
+          std.sys.Stdio.write_out("nothing to do\n") ?? ()
+          return 0
+        }
+        let out = ""
+        for i in 0..items.len() {
+          out.push("${i + 1}. ${items[i]}\n")
+        }
+        std.sys.Stdio.write_out(out) ?? ()
+        0
+      }
+
+  - id: complete
+    title: Implement todo done
+    why: |
+      The last command mutates an existing item by position. Doing the
+      bounds check before the write keeps a bad number from silently
+      changing the list.
+    task: |
+      `todo done <n>` removes item number `<n>` (1-based) from the
+      list, saves, and prints "done: <text>". A missing or out-of-range
+      number prints the usage line and exits 1.
+    hints:
+      - Parse the number with std.num.parse_u64 and handle the failure.
+      - Check 1 <= n <= items.len() before touching the list.
+      - Vec.remove takes a 0-based index and returns the removed item.
+    solution: |
+      fn done(args: Vec<str>) -> u8 {
+        if args.len() < 2 { usage(); return 1 }
+        let n = std.num.parse_u64(args[1]) ?? 0
+        let items = load()
+        if n < 1 || n > items.len() { usage(); return 1 }
+        let text = items.remove(n - 1)
+        save(items)
+        std.sys.Stdio.write_out("done: $text\n") ?? ()
+        0
+      }

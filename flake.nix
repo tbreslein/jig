@@ -1,5 +1,5 @@
 {
-  description = "Tyxt — an Emacs-inspired code editor for agentic engineering";
+  description = "Jig — a step-by-step build guide that works alongside you";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -163,7 +163,7 @@
             };
 
             shellHook = ''
-              echo "Tyxt dev shell — $(blood --version | head -n 1)"
+              echo "Jig dev shell — $(blood --version | head -n 1)"
             '';
           };
         }

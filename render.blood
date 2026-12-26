@@ -1,0 +1,286 @@
+namespace jig
+
+pub const VERSION: str = "0.1.0"
+
+pub fn version_text() -> str {
+    "jig $VERSION\n"
+}
+
+pub fn help_text() -> str {
+    r#"Jig — build things by hand with an agent beside you.
+
+Usage:
+  jig <spec.yaml> <command> [selector] [flags]
+  jig <spec.yaml> tui
+  jig --help
+  jig --version
+
+Commands:
+  tui               Open the step-by-step terminal UI (watches the spec file)
+  next              Show the current step: title, why, task
+  hint [sel] [-n N] Show hints for a step (all, or only hint N)
+  solve [sel]       Show the solution for a step
+  done [sel]        Mark a step done (default: the current step)
+  done [sel] --undo Unmark a step (default: the last done step)
+  undo [sel]        Same as `done --undo`
+  list              List all steps with their status
+  check             Validate the spec and report counts
+
+Flags:
+  --json            Machine-readable output for any command
+  -h, --help        Show this help
+  --version         Show the version
+
+Selectors:
+  A step is named by its 1-based number or its `id`. Commands that take a
+  selector default to the current step: the first step whose `done` is not true.
+
+Exit codes: 0 ok, 1 spec or I/O error, 2 usage error.
+"#
+}
+
+pub fn join(xs: Vec<str>, sep: str) -> str {
+    let out = ""
+    for i in 0..xs.len() {
+        if i > 0 { out.push(sep) }
+        out.push(xs[i])
+    }
+    out
+}
+
+/// Appends `text` line by line, each line prefixed with `prefix`.
+pub fn indent_block(mut out: str, text: str, prefix: str) {
+    let t = text.trim_end()
+    for line in t.split("\n") {
+        if line.is_empty() {
+            out.push("\n")
+        } else {
+            out.push(prefix)
+            out.push(line)
+            out.push("\n")
+        }
+    }
+}
+
+priv fn step_title_line(idx: u64, total: u64, step: Step) -> str {
+    "${idx + 1}/$total  ${step.title}\n"
+}
+
+pub fn next_text(spec: Spec, path: str) -> str {
+    let cur = spec.current()
+    let .Some(idx) = cur else {
+        return "All steps done.\n"
+    }
+    let total = spec.steps.len()
+    let step = spec.steps[idx]
+    let out = step_title_line(idx, total, step)
+    if !step.why.is_empty() {
+        out.push("\nWhy\n")
+        indent_block(mut out, step.why, "  ")
+    }
+    if !step.task.is_empty() {
+        out.push("\nTask\n")
+        indent_block(mut out, step.task, "  ")
+    }
+    let parts: Vec<str> = []
+    if step.hints.len() == 1 { parts.push("1 hint") }
+    else if step.hints.len() > 1 { parts.push("${step.hints.len()} hints") }
+    if !step.solution.is_empty() { parts.push("solution available") }
+    if parts.len() > 0 {
+        out.push("\n")
+        out.push(join(parts, " · "))
+        out.push(" — `jig $path hint` / `jig $path solve`\n")
+    }
+    out
+}
+
+pub fn hint_text(spec: Spec, path: str, idx: u64, only: u64) -> str {
+    let total = spec.steps.len()
+    let step = spec.steps[idx]
+    let out = step_title_line(idx, total, step)
+    out.push("\n")
+    if step.hints.len() == 0 {
+        out.push("No hints for this step.\n")
+        return out
+    }
+    out.push("Hints\n")
+    for i in 0..step.hints.len() {
+        let one = i + 1
+        if only == 0 || only == one {
+            out.push("  $one. ${step.hints[i]}\n")
+        }
+    }
+    out
+}
+
+pub fn solve_text(spec: Spec, path: str, idx: u64) -> str {
+    let total = spec.steps.len()
+    let step = spec.steps[idx]
+    let out = step_title_line(idx, total, step)
+    if step.solution.is_empty() {
+        out.push("\nNo solution for this step.\n")
+        return out
+    }
+    out.push("\nSolution\n")
+    indent_block(mut out, step.solution, "  ")
+    out
+}
+
+pub fn list_text(spec: Spec, path: str) -> str {
+    let total = spec.steps.len()
+    let heading = spec.heading(path)
+    let done_n = spec.done_count()
+    let out = "$heading — $total ${if total == 1 { "step" } else { "steps" }}, $done_n done\n\n"
+    let cur = spec.current()
+    for i in 0..total {
+        let step = spec.steps[i]
+        let mark = if step.done { "[x]" } else if cur is .Some(c) && c == i { "[>]" } else { "[ ]" }
+        out.push("  $mark ${i + 1}. ${step.title}")
+        if !step.id.is_empty() { out.push("  (${step.id})") }
+        out.push("\n")
+    }
+    out
+}
+
+pub fn check_ok_text(spec: Spec, path: str) -> str {
+    "$path: ok — ${spec.steps.len()} steps, ${spec.done_count()} done\n"
+}
+
+// ---- JSON ----
+
+const HEX: str = "0123456789abcdef"
+
+pub fn push_json_str(mut out: str, s: str) {
+    out.push("\"")
+    let i = 0
+    let start = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '"' || b == '\\' || b == '\n' || b == '\r' || b == '\t' || b < 32 {
+            if i > start { out.push(s[start..i]) }
+            if b == '"' { out.push("\\\"") }
+            else if b == '\\' { out.push("\\\\") }
+            else if b == '\n' { out.push("\\n") }
+            else if b == '\r' { out.push("\\r") }
+            else if b == '\t' { out.push("\\t") }
+            else {
+                out.push("\\u00")
+                let hi = (b >> 4).to_u64()
+                let lo = (b & 15).to_u64()
+                out.push(HEX[hi..hi + 1])
+                out.push(HEX[lo..lo + 1])
+            }
+            i += 1
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    if i > start { out.push(s[start..i]) }
+    out.push("\"")
+}
+
+pub fn push_step_json(mut out: str, idx: u64, step: Step) {
+    out.push("{\"index\":${idx + 1},\"id\":")
+    push_json_str(mut out, step.id)
+    out.push(",\"title\":")
+    push_json_str(mut out, step.title)
+    out.push(",\"done\":")
+    out.push(if step.done { "true" } else { "false" })
+    out.push(",\"why\":")
+    push_json_str(mut out, step.why)
+    out.push(",\"task\":")
+    push_json_str(mut out, step.task)
+    out.push(",\"hints\":[")
+    for i in 0..step.hints.len() {
+        if i > 0 { out.push(",") }
+        push_json_str(mut out, step.hints[i])
+    }
+    out.push("],\"solution\":")
+    push_json_str(mut out, step.solution)
+    out.push("}")
+}
+
+pub fn next_json(spec: Spec, path: str, cur: Option<u64>) -> str {
+    let out = "{\"title\":"
+    push_json_str(mut out, spec.heading(path))
+    out.push(",\"total\":${spec.steps.len()},\"done\":${spec.done_count()},\"step\":")
+    if cur is .Some(idx) {
+        push_step_json(mut out, idx, spec.steps[idx])
+    } else {
+        out.push("null")
+    }
+    out.push("}\n")
+    out
+}
+
+pub fn list_json(spec: Spec, path: str) -> str {
+    let out = "{\"title\":"
+    push_json_str(mut out, spec.heading(path))
+    out.push(",\"total\":${spec.steps.len()},\"done\":${spec.done_count()},\"steps\":[")
+    let cur = spec.current()
+    for i in 0..spec.steps.len() {
+        let step = spec.steps[i]
+        if i > 0 { out.push(",") }
+        out.push("{\"index\":${i + 1},\"id\":")
+        push_json_str(mut out, step.id)
+        out.push(",\"title\":")
+        push_json_str(mut out, step.title)
+        out.push(",\"done\":")
+        out.push(if step.done { "true" } else { "false" })
+        out.push(",\"state\":\"")
+        if step.done { out.push("done") }
+        else if cur is .Some(c) && c == i { out.push("current") }
+        else { out.push("later") }
+        out.push("\"}")
+    }
+    out.push("]}\n")
+    out
+}
+
+pub fn hints_json(step: Step, idx: u64, only: u64) -> str {
+    let out = "{\"step\":${idx + 1},\"id\":"
+    push_json_str(mut out, step.id)
+    out.push(",\"hints\":[")
+    let first = true
+    for i in 0..step.hints.len() {
+        if only == 0 || only == i + 1 {
+            if !first { out.push(",") }
+            push_json_str(mut out, step.hints[i])
+            first = false
+        }
+    }
+    out.push("]}\n")
+    out
+}
+
+pub fn hint_none_json() -> str {
+    "{\"step\":null,\"id\":\"\",\"hints\":[]}\n"
+}
+
+pub fn solve_json(step: Step, idx: u64) -> str {
+    let out = "{\"step\":${idx + 1},\"id\":"
+    push_json_str(mut out, step.id)
+    out.push(",\"solution\":")
+    push_json_str(mut out, step.solution)
+    out.push("}\n")
+    out
+}
+
+pub fn solve_none_json() -> str {
+    "{\"step\":null,\"id\":\"\",\"solution\":\"\"}\n"
+}
+
+pub fn check_ok_json(spec: Spec, path: str) -> str {
+    let out = "{\"ok\":true,\"title\":"
+    push_json_str(mut out, spec.heading(path))
+    out.push(",\"total\":${spec.steps.len()},\"done\":${spec.done_count()}}\n")
+    out
+}
+
+pub fn check_err_json(line: u64, msg: str) -> str {
+    let out = "{\"ok\":false,\"errors\":[{\"line\":$line,\"message\":"
+    push_json_str(mut out, msg)
+    out.push("}]}\n")
+    out
+}

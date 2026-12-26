@@ -1,0 +1,98 @@
+namespace jig
+
+priv const RENDER_SRC: str = r#"title: Demo
+steps:
+  - id: a
+    title: First "quoted"
+    done: true
+    why: |
+      Because.
+    task: |
+      Do A.
+    hints:
+      - hint one
+      - hint "two"
+    solution: |
+      code_a()
+  - title: Second
+    task: |
+      Do B.
+"#
+
+test "next_text shows current step without hints or solution" {
+    let s = parse_spec(RENDER_SRC)?
+    let t = next_text(s, "demo.yaml")
+    assert t == "2/2  Second\n\nTask\n  Do B.\n"
+}
+
+test "next_text reports all done" {
+    let s = parse_spec("steps:\n  - title: A\n    task: a\n    done: true\n")?
+    assert next_text(s, "x.yaml") == "All steps done.\n"
+}
+
+test "hint_text and solve_text" {
+    let s = parse_spec(RENDER_SRC)?
+    assert hint_text(s, "demo.yaml", 0, 0) == "1/2  First \"quoted\"\n\nHints\n  1. hint one\n  2. hint \"two\"\n"
+    assert hint_text(s, "demo.yaml", 0, 2) == "1/2  First \"quoted\"\n\nHints\n  2. hint \"two\"\n"
+    assert hint_text(s, "demo.yaml", 1, 0) == "2/2  Second\n\nNo hints for this step.\n"
+    assert solve_text(s, "demo.yaml", 0) == "1/2  First \"quoted\"\n\nSolution\n  code_a()\n"
+    assert solve_text(s, "demo.yaml", 1) == "2/2  Second\n\nNo solution for this step.\n"
+}
+
+test "next_text mentions available help" {
+    let src = "steps:\n  - title: T\n    task: t\n    hints:\n      - one\n      - two\n    solution: s\n"
+    let s = parse_spec(src)?
+    let t = next_text(s, "demo.yaml")
+    assert t.contains("2 hints")
+    assert t.contains("solution available")
+    assert t.contains("jig demo.yaml hint")
+}
+
+test "list text output" {
+    let s = parse_spec(RENDER_SRC)?
+    let t = list_text(s, "demo.yaml")
+    assert t == "Demo — 2 steps, 1 done\n\n  [x] 1. First \"quoted\"  (a)\n  [>] 2. Second\n"
+}
+
+test "list_text uses file stem as fallback title" {
+    let src = "steps:\n  - title: Only\n    task: t\n"
+    let s = parse_spec(src)?
+    assert list_text(s, "dir/my-spec.yaml").starts_with("my-spec — 1 step, 0 done\n")
+}
+
+test "next_json and list_json" {
+    let s = parse_spec(RENDER_SRC)?
+    let cur = s.current()
+    let nj = next_json(s, "demo.yaml", cur)
+    assert nj == "{\"title\":\"Demo\",\"total\":2,\"done\":1,\"step\":{\"index\":2,\"id\":\"\",\"title\":\"Second\",\"done\":false,\"why\":\"\",\"task\":\"Do B.\\n\",\"hints\":[],\"solution\":\"\"}}\n"
+    let lj = list_json(s, "demo.yaml")
+    assert lj == "{\"title\":\"Demo\",\"total\":2,\"done\":1,\"steps\":[{\"index\":1,\"id\":\"a\",\"title\":\"First \\\"quoted\\\"\",\"done\":true,\"state\":\"done\"},{\"index\":2,\"id\":\"\",\"title\":\"Second\",\"done\":false,\"state\":\"current\"}]}\n"
+}
+
+test "hint and solve json" {
+    let s = parse_spec(RENDER_SRC)?
+    assert hints_json(s.steps[0], 0, 0) == "{\"step\":1,\"id\":\"a\",\"hints\":[\"hint one\",\"hint \\\"two\\\"\"]}\n"
+    assert hints_json(s.steps[0], 0, 2) == "{\"step\":1,\"id\":\"a\",\"hints\":[\"hint \\\"two\\\"\"]}\n"
+    assert solve_json(s.steps[0], 0) == "{\"step\":1,\"id\":\"a\",\"solution\":\"code_a()\\n\"}\n"
+    assert hint_none_json() == "{\"step\":null,\"id\":\"\",\"hints\":[]}\n"
+    assert solve_none_json() == "{\"step\":null,\"id\":\"\",\"solution\":\"\"}\n"
+}
+
+test "all done next_json has null step" {
+    let s = parse_spec("steps:\n  - title: A\n    task: a\n    done: true\n")?
+    let cur = s.current()
+    assert cur is .None
+    assert next_json(s, "x.yaml", cur) == "{\"title\":\"x\",\"total\":1,\"done\":1,\"step\":null}\n"
+}
+
+test "json escapes control and unicode stays raw" {
+    let out = ""
+    push_json_str(mut out, "a\tb\x01c\\d\"é")
+    assert out == "\"a\\tb\\u0001c\\\\d\\\"é\""
+}
+
+test "check json" {
+    let s = parse_spec(RENDER_SRC)?
+    assert check_ok_json(s, "demo.yaml") == "{\"ok\":true,\"title\":\"Demo\",\"total\":2,\"done\":1}\n"
+    assert check_err_json(12, "bad \"thing\"") == "{\"ok\":false,\"errors\":[{\"line\":12,\"message\":\"bad \\\"thing\\\"\"}]}\n"
+}
