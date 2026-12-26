@@ -1,0 +1,409 @@
+# wordfreq — count the most frequent words on stdin, built by hand in Blood.
+#
+# Play through it from the jig repo root:
+#   jig examples/wordfreq.yaml tui
+# or with an agent:
+#   jig examples/wordfreq.yaml next
+#
+# Step "setup" is already done (done: true): jig skips it and starts at "args".
+title: wordfreq
+
+steps:
+  - id: setup
+    title: Set up the project
+    done: true
+    why: |
+      Starting from a skeleton that already runs means every failure
+      after this point is ours, not setup noise. The package name
+      (wordfreq) and entry (wordfreq.main) stay fixed so every later
+      step can just say `blood run`.
+    task: |
+      Create a new Blood package and check that the skeleton runs:
+
+        blood new wordfreq
+        cd wordfreq
+        blood run
+
+      It exits 0 and prints nothing. Keep the entry `wordfreq.main`.
+    hints:
+      - blood new wordfreq writes package.blood, main.blood, and AGENTS.md for you.
+      - blood run uses the package entry; blood check and blood lint are your sanity checks.
+    solution: |
+      package.blood:
+        Package {
+            name: "wordfreq"
+            version: "0.1.0"
+            entry: "wordfreq.main"
+        }
+
+      main.blood:
+        namespace wordfreq
+        pub fn main() -> u8 { 0 }
+
+  - id: args
+    title: Parse the command line
+    why: |
+      Decide the interface before any logic. Pinning the default (5)
+      in one variable and rejecting bad arguments up front means a
+      typo fails instantly, before the program ever waits on stdin.
+      It also keeps the later steps about counting, not about parsing.
+    task: |
+      `wordfreq [N]` will print the N most frequent words, default 5.
+      For now, only parse and validate the argument:
+
+        - no arguments: N = 5
+        - one argument: N must parse as a positive integer (1 or more)
+        - anything else (two or more arguments, zero, or a non-number):
+          print `usage: wordfreq [N]` to stderr and exit 1
+
+      With a valid argument, exit 0 quietly.
+    hints:
+      - std.os.args() returns the arguments after the program name as a Vec<str>; its length tells you whether N was given.
+      - std.num.parse_u64 fails with std.Malformed or std.Overflow; catch both inside `try`/`catch` to turn the failure into an Option<u64>.
+      - A pattern guard keeps the good case and the fallback together: `.Some(k) if k >= 1 => ...`, `_ => usage`.
+    solution: |
+      namespace wordfreq
+
+      priv fn usage() needs { std.sys.Stdio } {
+          std.sys.Stdio.eprintln("usage: wordfreq [N]")
+      }
+
+      pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+          let args = std.os.args()
+          let limit: u64 = 5
+          if args.len() > 1 {
+              usage()
+              return 1
+          }
+          if args.len() == 1 {
+              let n: Option<u64> = try {
+                  .Some(std.num.parse_u64(args[0])?)
+              } catch {
+                  std.Malformed { .. } => .None,
+                  std.Overflow { .. } => .None,
+              }
+              match n {
+                  .Some(k) if k >= 1 => { limit = k },
+                  _ => {
+                      usage()
+                      return 1
+                  },
+              }
+          }
+          let _ = limit
+          0
+      }
+
+  - id: stdin
+    title: Read all of stdin
+    why: |
+      Stdin arrives in chunks, not one tidy string, so reading it is
+      its own small job. Wrapping the read loop in a helper that
+      returns `str` (or fails) lets `main` report the problem once,
+      and keeps the counting step pure: it takes text and returns
+      data, so it is easy to reason about and to test.
+    task: |
+      Add a `read_all()` helper that reads stdin until EOF into one `str`:
+
+        - loop `std.sys.Stdio.read_in(mut buf) > 0` into a `std.bytes.Bytes`
+        - finish with `buf.to_str()?` so invalid UTF-8 fails instead of
+          silently mangling text
+        - signature: returns `str`, needs { std.sys.Stdio },
+          fails { std.sys.IoError, std.Malformed }
+
+      In `main`, call it after validating the arguments. If reading fails,
+      print `wordfreq: cannot read stdin` to stderr and exit 1.
+
+      For now, print `read <bytes> bytes` to stdout so you can check it:
+
+        printf 'hello world' | wordfreq    ->  read 11 bytes
+    hints:
+      - Start a buffer with std.bytes.Bytes.new(); read_in appends to the end and returns how many bytes landed, 0 at EOF.
+      - Bytes.to_str() fails with std.Malformed when the input is not UTF-8; `?` propagates it out of read_all.
+      - In main, wrap the call as `let text = try { read_all()? } catch { ... }` and handle std.sys.IoError and std.Malformed.
+    solution: |
+      namespace wordfreq
+
+      priv fn usage() needs { std.sys.Stdio } {
+          std.sys.Stdio.eprintln("usage: wordfreq [N]")
+      }
+
+      priv fn read_all() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+          let buf = std.bytes.Bytes.new()
+          while std.sys.Stdio.read_in(mut buf)? > 0 {}
+          buf.to_str()?
+      }
+
+      pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+          let args = std.os.args()
+          let limit: u64 = 5
+          if args.len() > 1 {
+              usage()
+              return 1
+          }
+          if args.len() == 1 {
+              let n: Option<u64> = try {
+                  .Some(std.num.parse_u64(args[0])?)
+              } catch {
+                  std.Malformed { .. } => .None,
+                  std.Overflow { .. } => .None,
+              }
+              match n {
+                  .Some(k) if k >= 1 => { limit = k },
+                  _ => {
+                      usage()
+                      return 1
+                  },
+              }
+          }
+          let _ = limit
+          let text = try {
+              read_all()?
+          } catch {
+              std.sys.IoError { .. } => {
+                  std.sys.Stdio.eprintln("wordfreq: cannot read stdin")
+                  return 1
+              },
+              std.Malformed { .. } => {
+                  std.sys.Stdio.eprintln("wordfreq: cannot read stdin")
+                  return 1
+              },
+          }
+          std.sys.Stdio.write_out("read ${text.len()} bytes\n") ?? ()
+          0
+      }
+
+  - id: count
+    title: Count words
+    why: |
+      Counting is the core rule of the tool, so it gets its own pure
+      function: text in, Map<str, u64> out. The normalization rule is
+      deliberately tiny (ASCII letters and digits, lowercase, anything
+      else separates words) because a complicated definition would make
+      the ranking step harder to trust. A Map gives cheap increments
+      and removes duplicates for free.
+    task: |
+      Add `count_words(text: str) -> Map<str, u64>`:
+
+        - a word is a run of ASCII letters and digits
+        - uppercase A-Z counts as lowercase a-z
+        - everything else separates words; for example
+          "The cat's hat!" counts the, cat, s, hat (each 1)
+
+      Replace the `read <bytes> bytes` line: print each word and its count,
+      one per line as `<count> <word>`. Order does not matter yet.
+
+      Check with:
+        printf 'the cat and the hat!' | wordfreq
+    hints:
+      - Walk the text with `for c in text.chars()`, accumulate the current word in a `let cur = ""` string, and flush it when a separator arrives (and at the end).
+      - Lowercase an uppercase scalar with `c + 32`; append to the current word with `std.text.push_scalar(mut cur, c)`.
+      - Increment a Map entry with `let n = counts.lookup(word) ?? 0` then `counts.insert(word.clone(), n + 1)`. A small `bump(mut counts, word)` helper keeps both call sites short.
+    solution: |
+      namespace wordfreq
+
+      priv fn usage() needs { std.sys.Stdio } {
+          std.sys.Stdio.eprintln("usage: wordfreq [N]")
+      }
+
+      priv fn read_all() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+          let buf = std.bytes.Bytes.new()
+          while std.sys.Stdio.read_in(mut buf)? > 0 {}
+          buf.to_str()?
+      }
+
+      priv fn bump(mut counts: Map<str, u64>, word: str) {
+          let n = counts.lookup(word) ?? 0
+          counts.insert(word.clone(), n + 1)
+      }
+
+      priv fn count_words(text: str) -> Map<str, u64> {
+          let counts: Map<str, u64> = Map.new()
+          let cur = ""
+          for c in text.chars() {
+              let is_lower = c >= 'a' && c <= 'z'
+              let is_digit = c >= '0' && c <= '9'
+              let is_upper = c >= 'A' && c <= 'Z'
+              if is_lower || is_digit {
+                  std.text.push_scalar(mut cur, c)
+              } else if is_upper {
+                  std.text.push_scalar(mut cur, c + 32)
+              } else if !cur.is_empty() {
+                  bump(mut counts, cur)
+                  cur = ""
+              }
+          }
+          if !cur.is_empty() { bump(mut counts, cur) }
+          counts
+      }
+
+      pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+          let args = std.os.args()
+          let limit: u64 = 5
+          if args.len() > 1 {
+              usage()
+              return 1
+          }
+          if args.len() == 1 {
+              let n: Option<u64> = try {
+                  .Some(std.num.parse_u64(args[0])?)
+              } catch {
+                  std.Malformed { .. } => .None,
+                  std.Overflow { .. } => .None,
+              }
+              match n {
+                  .Some(k) if k >= 1 => { limit = k },
+                  _ => {
+                      usage()
+                      return 1
+                  },
+              }
+          }
+          let _ = limit
+          let text = try {
+              read_all()?
+          } catch {
+              std.sys.IoError { .. } => {
+                  std.sys.Stdio.eprintln("wordfreq: cannot read stdin")
+                  return 1
+              },
+              std.Malformed { .. } => {
+                  std.sys.Stdio.eprintln("wordfreq: cannot read stdin")
+                  return 1
+              },
+          }
+          let counts = count_words(text)
+          let out = ""
+          for w in counts.keys_view() {
+              out.push("${counts.get(w) ?? 0} $w\n")
+          }
+          std.sys.Stdio.write_out(out) ?? ()
+          0
+      }
+
+  - id: rank
+    title: Rank and print the top N
+    why: |
+      Map iteration follows insertion order, not frequency, so the map
+      has to become a list before it can be ordered. Sorting by count
+      descending and then alphabetically makes the output deterministic,
+      which matters the moment you diff two runs or write a test. Sorting
+      all of the map is fine for stdin-sized input; the loop is what
+      enforces N.
+    task: |
+      Add `rank(counts) -> Vec<(str, u64)>` and finish the program:
+
+        - collect each word and its count into a Vec of (word, count) pairs
+        - sort by count descending; ties go alphabetically by word ascending
+        - print at most N lines, each as `<count> <word>`
+        - N is the `limit` parsed in step 1
+
+      Checks:
+        printf 'The cat and the hat. A CAT!' | wordfreq
+          2 cat
+          2 the
+          1 a
+          1 and
+          1 hat
+
+        printf 'b b a c c c' | wordfreq 2
+          3 c
+          2 b
+
+        printf '' | wordfreq    ->  prints nothing, exits 0
+    hints:
+      - Build the Vec from `counts.keys_view()` and `counts.get(w)`; clone the key so the row owns it.
+      - "Vec.sort_by takes a closure returning Ordering. Compare counts first; when they are equal fall back to `a.0.cmp(b.0)`."
+      - "Clamp the loop: `let shown = if rows.len() < limit { rows.len() } else { limit }` and iterate `0..shown`."
+    solution: |
+      namespace wordfreq
+
+      priv fn usage() needs { std.sys.Stdio } {
+          std.sys.Stdio.eprintln("usage: wordfreq [N]")
+      }
+
+      priv fn read_all() -> str needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+          let buf = std.bytes.Bytes.new()
+          while std.sys.Stdio.read_in(mut buf)? > 0 {}
+          buf.to_str()?
+      }
+
+      priv fn bump(mut counts: Map<str, u64>, word: str) {
+          let n = counts.lookup(word) ?? 0
+          counts.insert(word.clone(), n + 1)
+      }
+
+      priv fn count_words(text: str) -> Map<str, u64> {
+          let counts: Map<str, u64> = Map.new()
+          let cur = ""
+          for c in text.chars() {
+              let is_lower = c >= 'a' && c <= 'z'
+              let is_digit = c >= '0' && c <= '9'
+              let is_upper = c >= 'A' && c <= 'Z'
+              if is_lower || is_digit {
+                  std.text.push_scalar(mut cur, c)
+              } else if is_upper {
+                  std.text.push_scalar(mut cur, c + 32)
+              } else if !cur.is_empty() {
+                  bump(mut counts, cur)
+                  cur = ""
+              }
+          }
+          if !cur.is_empty() { bump(mut counts, cur) }
+          counts
+      }
+
+      priv fn rank(counts: Map<str, u64>) -> Vec<(str, u64)> {
+          let rows: Vec<(str, u64)> = []
+          for w in counts.keys_view() {
+              rows.push((w.clone(), counts.get(w) ?? 0))
+          }
+          rows.sort_by { a, b =>
+              if a.1 != b.1 { b.1.cmp(a.1) } else { a.0.cmp(b.0) }
+          }
+          rows
+      }
+
+      pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+          let args = std.os.args()
+          let limit: u64 = 5
+          if args.len() > 1 {
+              usage()
+              return 1
+          }
+          if args.len() == 1 {
+              let n: Option<u64> = try {
+                  .Some(std.num.parse_u64(args[0])?)
+              } catch {
+                  std.Malformed { .. } => .None,
+                  std.Overflow { .. } => .None,
+              }
+              match n {
+                  .Some(k) if k >= 1 => { limit = k },
+                  _ => {
+                      usage()
+                      return 1
+                  },
+              }
+          }
+          let text = try {
+              read_all()?
+          } catch {
+              std.sys.IoError { .. } => {
+                  std.sys.Stdio.eprintln("wordfreq: cannot read stdin")
+                  return 1
+              },
+              std.Malformed { .. } => {
+                  std.sys.Stdio.eprintln("wordfreq: cannot read stdin")
+                  return 1
+              },
+          }
+          let rows = rank(count_words(text))
+          let shown: u64 = if rows.len() < limit { rows.len() } else { limit }
+          let out = ""
+          for i in 0..shown {
+              out.push("${rows[i].1} ${rows[i].0}\n")
+          }
+          std.sys.Stdio.write_out(out) ?? ()
+          0
+      }

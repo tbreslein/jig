@@ -74,7 +74,9 @@ steps:
   under the step's `- ` line) and write atomically. Everything else in the
   file is left byte-for-byte as written.
 
-See `examples/todo.yaml` for a complete worked spec.
+See `examples/todo.yaml` for a complete worked spec and
+`examples/wordfreq.yaml` for a shorter one (a `wordfreq` CLI in Blood) to play
+through.
 
 ## TUI
 
