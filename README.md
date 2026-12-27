@@ -128,3 +128,7 @@ validation, selectors), `edit.blood` (in-place `done` rewrite), `render.blood`
 Known limits: wrapping counts Unicode scalar values, so wide (CJK) and emoji
 cells can misalign; spec files are expected to use LF line endings; the TUI
 watches by re-reading the file, not OS file events.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).
