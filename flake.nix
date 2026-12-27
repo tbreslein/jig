@@ -12,21 +12,21 @@
         "aarch64-linux"
       ];
 
-      version = "0.0.22";
-      sourceHash = "sha256-cKTClYp7lGg7g7yUDybvZFtJP488VRgGp9hx7z3NXhI=";
+      version = "0.0.25";
+      sourceHash = "sha256-2u4qny62ikTgKrgdQzO0ZXVj7nXwHL4GJCtEB6c1bFE=";
 
       sources = {
         aarch64-darwin = {
           file = "blood-${version}-macos-arm64.tar.gz";
-          hash = "sha256-wlmQ7/F4ffChvgSmYXP19Gwy0MnJB2bsOyinDW8X1cQ=";
+          hash = "sha256-1IDxPIBaEagpKX/V3MnLDO9x+8u6yuh3Jd0+2qvb5WY=";
         };
         x86_64-linux = {
           file = "blood-${version}-linux-x86_64.tar.gz";
-          hash = "sha256-8hiUUldZZ/ANdU6KnGfcapFfnY6BELZVFNz1JUfiC3s=";
+          hash = "sha256-DF6Qh37aKhdFANvgLzezWwxedxp+YJGbPrQstRf9foQ=";
         };
         aarch64-linux = {
           file = "blood-${version}-linux-arm64.tar.gz";
-          hash = "sha256-KkART/E3CX6jkQNR+IWXYnEq9WfV1Dh8z5LtFQcdpGg=";
+          hash = "sha256-aKDdCfQ4buijnEEghX4BX8lK+hgwypg0G7eg+ylLIkk=";
         };
       };
 
