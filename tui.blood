@@ -30,21 +30,33 @@ pub fn decode_keys(bytes: [u8]) -> Vec<Key> {
     keys
 }
 
-/// Number of Unicode scalar values (wide CJK/emoji cells are not counted double).
+/// Display width estimate: combining marks count 0, every other scalar counts 1
+/// (wide CJK/emoji cells are not counted double).
 pub fn width(s: str) -> u64 {
     let w: u64 = 0
-    for _c in s.chars() { w += 1 }
+    for c in s.chars() {
+        match std.text.mark_kind(c) {
+            .Some(_) => {},
+            .None => w += 1,
+        }
+    }
     w
 }
 
+/// Byte length of the prefix of `s` occupying at most `n` cells; a combining mark
+/// stays attached to its base and a scalar that does not fit is excluded.
 pub fn chars_prefix_len(s: str, n: u64) -> u64 {
-    if n == 0 { return 0 }
-    let count: u64 = 0
-    for i in 0..s.len() {
-        if s.is_char_boundary(i) {
-            if count == n { return i }
-            count += 1
+    let w: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let d = std.text.decode_char(s, i)
+        let cw: u64 = match std.text.mark_kind(d.c) {
+            .Some(_) => 0,
+            .None => 1,
         }
+        if cw > 0 && w + cw > n { return i }
+        w += cw
+        i += d.len
     }
     s.len()
 }
@@ -73,7 +85,7 @@ pub fn wrap(text: str, w: u64) -> Vec<str> {
     if w == 0 { return out }
     let t = text.trim_end()
     for raw in t.split("\n") {
-        let line = raw.trim_end()
+        let line = std.text.escape_term_hazards(raw.trim_end().clone())
         if line.is_empty() {
             out.push("")
         } else {
@@ -368,7 +380,7 @@ pub fn frame(st: TuiState, cols: u64, rows: u64, styled: bool) -> str {
     let out = "\x1b[H"
 
     let left = " Jig · "
-    left.push(st.title)
+    left.push(std.text.escape_term_hazards(st.title))
     let right = if st.cur is .Some(ci) {
         "${ci + 1}/$total · $done_n done"
     } else {
@@ -407,7 +419,7 @@ pub fn frame(st: TuiState, cols: u64, rows: u64, styled: bool) -> str {
     }
     if has_err {
         let e = " ! "
-        e.push(st.error)
+        e.push(std.text.escape_term_hazards(st.error))
         out.push(sgr(clip(e, w), "31", styled))
         out.push("\x1b[K\r\n")
     }

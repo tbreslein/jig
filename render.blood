@@ -58,14 +58,14 @@ pub fn indent_block(mut out: str, text: str, prefix: str) {
             out.push("\n")
         } else {
             out.push(prefix)
-            out.push(line)
+            out.push(std.text.escape_term_hazards(line))
             out.push("\n")
         }
     }
 }
 
 priv fn step_title_line(idx: u64, total: u64, step: Step) -> str {
-    "${idx + 1}/$total  ${step.title}\n"
+    "${idx + 1}/$total  ${std.text.escape_term_hazards(step.title)}\n"
 }
 
 pub fn next_text(spec: Spec, path: str) -> str {
@@ -109,7 +109,7 @@ pub fn hint_text(spec: Spec, path: str, idx: u64, only: u64) -> str {
     for i in 0..step.hints.len() {
         let one = i + 1
         if only == 0 || only == one {
-            out.push("  $one. ${step.hints[i]}\n")
+            out.push("  $one. ${std.text.escape_term_hazards(step.hints[i])}\n")
         }
     }
     out
@@ -130,15 +130,15 @@ pub fn solve_text(spec: Spec, path: str, idx: u64) -> str {
 
 pub fn list_text(spec: Spec, path: str) -> str {
     let total = spec.steps.len()
-    let heading = spec.heading(path)
+    let heading = std.text.escape_term_hazards(spec.heading(path))
     let done_n = spec.done_count()
     let out = "$heading — $total ${if total == 1 { "step" } else { "steps" }}, $done_n done\n\n"
     let cur = spec.current()
     for i in 0..total {
         let step = spec.steps[i]
         let mark = if step.done { "[x]" } else if cur is .Some(c) && c == i { "[>]" } else { "[ ]" }
-        out.push("  $mark ${i + 1}. ${step.title}")
-        if !step.id.is_empty() { out.push("  (${step.id})") }
+        out.push("  $mark ${i + 1}. ${std.text.escape_term_hazards(step.title)}")
+        if !step.id.is_empty() { out.push("  (${std.text.escape_term_hazards(step.id)})") }
         out.push("\n")
     }
     out
@@ -150,36 +150,13 @@ pub fn check_ok_text(spec: Spec, path: str) -> str {
 
 // ---- JSON ----
 
-const HEX: str = "0123456789abcdef"
-
 pub fn push_json_str(mut out: str, s: str) {
-    out.push("\"")
-    let i = 0
-    let start = 0
-    while i < s.len() {
-        let b = s.byte(i)
-        if b == '"' || b == '\\' || b == '\n' || b == '\r' || b == '\t' || b < 32 {
-            if i > start { out.push(s[start..i]) }
-            if b == '"' { out.push("\\\"") }
-            else if b == '\\' { out.push("\\\\") }
-            else if b == '\n' { out.push("\\n") }
-            else if b == '\r' { out.push("\\r") }
-            else if b == '\t' { out.push("\\t") }
-            else {
-                out.push("\\u00")
-                let hi = (b >> 4).to_u64()
-                let lo = (b & 15).to_u64()
-                out.push(HEX[hi..hi + 1])
-                out.push(HEX[lo..lo + 1])
-            }
-            i += 1
-            start = i
-        } else {
-            i += 1
-        }
-    }
-    if i > start { out.push(s[start..i]) }
-    out.push("\"")
+    let b = std.bytes.Bytes.new()
+    std.json.push_str_with(mut b, s, std.json.PutStrOptions {
+        escape_del: false,
+        escape_non_ascii: false,
+    })
+    out.push(b.to_str() ?? "")
 }
 
 pub fn push_step_json(mut out: str, idx: u64, step: Step) {

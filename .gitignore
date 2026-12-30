@@ -7,5 +7,8 @@ spikes/tyxt-lua/lua54/build/
 spikes/tyxt-lua/luajit/vendor/
 spikes/tyxt-lua/luajit/build/
 spikes/lisp-gates/build/
-/.opencode
+/.opencode/*
+!/.opencode/skills/
+/.opencode/skills/*
+!/.opencode/skills/blood-version-update/
 /jig

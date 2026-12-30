@@ -125,9 +125,10 @@ validation, selectors), `edit.blood` (in-place `done` rewrite), `render.blood`
 `cli.blood` (argv parsing and commands), `tui.blood` (pure layout/keys/reducer
 + raw-mode poll loop), `main.blood`.
 
-Known limits: wrapping counts Unicode scalar values, so wide (CJK) and emoji
-cells can misalign; spec files are expected to use LF line endings; the TUI
-watches by re-reading the file, not OS file events.
+Known limits: wrapping counts combining marks as zero width and every other
+Unicode scalar as one cell, so wide (CJK) and emoji cells can misalign; spec
+files are expected to use LF line endings; the TUI watches by re-reading the
+file, not OS file events.
 
 ## License
 

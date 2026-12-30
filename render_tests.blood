@@ -96,3 +96,11 @@ test "check json" {
     assert check_ok_json(s, "demo.yaml") == "{\"ok\":true,\"title\":\"Demo\",\"total\":2,\"done\":1}\n"
     assert check_err_json(12, "bad \"thing\"") == "{\"ok\":false,\"errors\":[{\"line\":12,\"message\":\"bad \\\"thing\\\"\"}]}\n"
 }
+
+test "text rendering escapes terminal hazards" {
+    let out = ""
+    indent_block(mut out, "ok \x1b[31mred\u{202e}\\n", "  ")
+    assert !out.contains("\x1b")
+    assert out.contains("\\x1b")
+    assert out.contains("\\u{202e}")
+}
