@@ -2,4 +2,5 @@ Package {
     name: "jig"
     version: "0.1.0"
     entry: "jig.main"
+    ffi: Ffi {}
 }

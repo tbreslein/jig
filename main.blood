@@ -13,7 +13,7 @@ pub fn main() -> u8 {
                 std.sys.Stdio.eprintln("Try `jig --help`.")
                 2
             },
-            .Tui { path } => run_tui(move path),
+            .Tui { path } => provide { std.os.Libc } { run_tui(move path) },
             .Run { inv } => {
                 try {
                     exec(inv)?

@@ -430,7 +430,7 @@ pub fn frame(st: TuiState, cols: u64, rows: u64, styled: bool) -> str {
 
 // ---- Shell: raw mode, poll loop, file watch ----
 
-priv fn enter_raw() -> Option<std.sys.TtyMode> needs { std.sys.Tty } {
+priv fn enter_raw() -> Option<std.sys.TtyMode> needs { std.sys.Tty, std.os.Libc } {
     let fd = std.os.from_raw(0)
     let rr: Result<std.sys.TtyMode, u8> = try {
         Result.Ok(std.sys.Tty.raw_mode(fd)?)
@@ -444,7 +444,7 @@ priv fn enter_raw() -> Option<std.sys.TtyMode> needs { std.sys.Tty } {
     }
 }
 
-priv fn leave_raw(mode: std.sys.TtyMode) needs { std.sys.Tty } {
+priv fn leave_raw(mode: std.sys.TtyMode) needs { std.sys.Tty, std.os.Libc } {
     let fd = std.os.from_raw(0)
     let _ = try {
         std.sys.Tty.restore(fd, mode)?
@@ -455,7 +455,7 @@ priv fn leave_raw(mode: std.sys.TtyMode) needs { std.sys.Tty } {
     let _ = std.os.into_raw(move fd)
 }
 
-priv fn term_size() -> (u64, u64) needs { std.sys.Tty } {
+priv fn term_size() -> (u64, u64) needs { std.sys.Tty, std.os.Libc } {
     let fd = std.os.from_raw(1)
     let rr: Result<std.sys.Winsize, u8> = try {
         Result.Ok(std.sys.Tty.winsize(fd)?)
@@ -519,7 +519,7 @@ priv fn apply_edit(mut st: TuiState, mark: bool) needs { std.sys.Fs } {
     }
 }
 
-pub fn run_tui(move path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Env } {
+pub fn run_tui(move path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Env, std.os.Libc } {
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
         std.sys.Stdio.eprintln("jig: `tui` needs a terminal")
         return 2
